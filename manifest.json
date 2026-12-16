@@ -3,9 +3,9 @@
   "schemaVersion": 1,
   "id": "huawei-music-theme",
   "name": "华为音乐",
-  "version": "1.0.601",
+  "version": "1.0.602",
   "description": "独立实现的华为音乐统一主题：华为红、透明玻璃、平板双栏播放页、收藏、音量与倍速、音质切换、队列管理、真实频谱音浪光效、内嵌音量与队列玻璃面板、收藏动效与原生歌词；评论、分享、复制歌词沿用宿主自带工具列；未开放接口自动跳过并保留默认状态。",
-  "author": "xiesky",
+  "author": "skyxie",
   "license": "MIT",
   "icon": "icon.svg",
   "kind": "qml-js",
@@ -48,7 +48,7 @@
     "HarmonyOS"
   ],
   "distribution": {
-    "artifact": "https://github.com/qq890406/echomusicnext-huawei-music-theme/releases/download/huawei-music-theme-v1.0.601/huawei-music-theme-1.0.601.echomod",
-    "sha256": "f52deaa4e4e0c161344ede5583834360f78b3652d7048f3aa8c42f16dbe74be3"
+    "artifact": "https://github.com/qq890406/skyxie/releases/download/huawei-music-theme-v1.0.602/huawei-music-theme-1.0.602.echomod",
+    "sha256": "485e52eabe66b7bfd935b4e37c1c0d8b8e273ea01204675dc63d132cc000b061"
   }
 }
