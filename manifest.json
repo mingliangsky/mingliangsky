@@ -30,22 +30,25 @@
       "commands"
     ]
   },
-  "capabilities": ["theme", "lyricsPage", "audioSpectrum", "navigation", "hostSettings"],
-  "contexts": ["main"],
-  "tags": ["华为音乐", "主题", "播放页", "透明玻璃", "HarmonyOS"]
+  "capabilities": [
+    "theme",
+    "lyricsPage",
+    "audioSpectrum",
+    "navigation",
+    "hostSettings"
+  ],
+  "contexts": [
+    "main"
+  ],
+  "tags": [
+    "华为音乐",
+    "主题",
+    "播放页",
+    "透明玻璃",
+    "HarmonyOS"
+  ],
+  "distribution": {
+    "artifact": "https://github.com/qq890406/echomusicnext-huawei-music-theme/releases/download/huawei-music-theme-v1.0.601/huawei-music-theme-1.0.601.echomod",
+    "sha256": "f52deaa4e4e0c161344ede5583834360f78b3652d7048f3aa8c42f16dbe74be3"
+  }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
