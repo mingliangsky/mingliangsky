@@ -48,7 +48,7 @@
     "HarmonyOS"
   ],
   "distribution": {
-    "artifact": "https://github.com/qq890406/mingliangsky/releases/download/huawei-music-theme-v1.0.603/huawei-music-theme-1.0.603.echomod",
+    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.0.603/huawei-music-theme-1.0.603.echomod",
     "sha256": "efb55d3f84907ff82038c1ffa57dae7ac5b964bd9d05c5cafc03fc5849fd043c"
   }
 }
