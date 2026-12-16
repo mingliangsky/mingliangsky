@@ -1,0 +1,1054 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Effects
+import QtQuick.Layouts
+import EchoMusic.PluginSdk
+import EchoMusic.Theme
+import EchoMusic.Controls
+import EchoMusic.Playback
+
+Item {
+    id: root
+
+    // 动效时长统一走 token，见 HmMotion.qml。
+    HmMotion { id: motion }
+    // 悬停/按下墨色，见 HmInk.qml。
+    HmInk { id: ink }
+
+    // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
+    function hmFont(pixelSize, weight) {
+        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    }
+    required property EchoPluginContext plugin
+    required property EchoPluginViewContext page
+    required property AppearanceConfiguration configuration
+
+    readonly property var player: page && page.player ? page.player : null
+    readonly property var values: configuration && configuration.values ? configuration.values : ({})
+    readonly property bool wide: width >= 960 && height >= 620
+    readonly property bool ambient: values.ambient !== false
+    readonly property bool pulse: values.pulse !== false
+    readonly property real lyricScale: (typeof values.lyricScale === "number" ? values.lyricScale : 100) / 100
+    readonly property var spectrumData: spectrum ? spectrum : null
+    readonly property bool spectrumAvailable: spectrumData !== null && spectrumData.available === true
+    readonly property real spectrumLevel: spectrumData && typeof spectrumData.level === "number" ? spectrumData.level : 0
+
+    // 滚轮 / 键盘：华为平板上「滚封面切歌、滚进度条微调、空格与方向键」是肌肉记忆。
+    // 两项默认开，但都能在换肤面板里单独关掉；关掉后页面回到纯鼠标点击。
+    readonly property bool wheelGestures: values.wheel !== false
+    readonly property bool keyShortcuts: values.keyboard !== false
+
+    // 高精度滚轮一格可能只报 1~15 的 delta，也可能是 120；累积过阈值才算一次动作，
+    // 否则在触控板上轻轻一划就连跳三首，比不能用还糟。
+    property real wheelBurst: 0
+    property real wheelBurstAt: 0
+    function wheelStep(delta) {
+        if (!root.hasTrack || delta === 0) return;
+        const now = Date.now();
+        if (now - root.wheelBurstAt > 400) root.wheelBurst = 0;
+        root.wheelBurstAt = now;
+        root.wheelBurst += delta;
+        if (Math.abs(root.wheelBurst) < 90) return;
+        const forward = root.wheelBurst < 0;
+        root.wheelBurst = 0;
+        if (controls) controls.transport(forward ? "next" : "previous");
+    }
+    function nudgePosition(deltaMs) {
+        if (!controls || !root.hasTrack) return;
+        const target = Math.max(0, Math.min(controls.durationMs, controls.shownPosition + deltaMs));
+        controls.shownPosition = target;
+        controls.seekTo(target);
+    }
+    function nudgeVolume(delta) {
+        if (!controls) return;
+        controls.setVolume(Math.max(0, Math.min(100, controls.volumeValue + delta)));
+    }
+
+    readonly property bool playerReady: player !== null && typeof player === "object"
+    readonly property var playerClock: playerReady && player.clock && typeof player.clock === "object" ? player.clock : ({})
+    readonly property bool advancing: playerReady && (player.playing === true || playerClock.isAdvancing === true)
+    readonly property bool hasTrack: playerReady && (player.hasTrack === true || String(player.title || "").length > 0 || String(player.coverUrl || "").length > 0)
+    readonly property string cover: playerReady ? String(player.coverUrl || "") : ""
+
+    // —— 封面双缓冲（5.9.4）——
+    // coverA / coverB 两层叠着，同一时刻只有一层可见；换歌时新图先在隐藏层解码，
+    // Ready 之后交叉淡化，旧封面一直挂着，中间不会出现空帧。
+    readonly property bool coverReady: coverA.status === Image.Ready || coverB.status === Image.Ready
+    property bool coverOnB: false
+    property string pendingCover: ""
+    function shownCover() { return root.coverOnB ? coverB : coverA }
+    function syncCover(url) {
+        if (!url) {
+            root.pendingCover = ""
+            coverA.opacity = 0
+            coverB.opacity = 0
+            return
+        }
+        // 不拿 url 字符串做比对：Image.source 会被 QUrl 规范化（中文/空格转义），
+        // 比字符串很容易永远不相等，交叉淡化就永远提交不了（5.9.4 首版就栽在这）。
+        // 改成"目标层解码完成就切"，判断只看层级与状态。
+        const incoming = root.coverOnB ? coverA : coverB
+        root.pendingCover = url
+        incoming.source = url
+        // 命中缓存时 status 同步就是 Ready，直接切；没命中就等 onStatusChanged
+        if (incoming.status === Image.Ready)
+            root.commitCover()
+    }
+    function commitCover() {
+        if (!root.pendingCover)
+            return
+        const incoming = root.coverOnB ? coverA : coverB
+        if (incoming.status !== Image.Ready)
+            return
+        const outgoing = root.coverOnB ? coverB : coverA
+        root.pendingCover = ""
+        incoming.opacity = 1
+        outgoing.opacity = 0
+        root.coverOnB = (incoming === coverB)
+    }
+
+    // —— 播放位置共享采样（5.9.8）——
+    // 之前歌词逐字高亮（55fps）和进度条（30fps）各自调一次 player.samplePosition()，
+    // 一秒八十多次跨语言调用 + 各自一套属性推送。现在合成一处：谁要用就读 root.clockSample，
+    // 采样本身最多 60Hz，两边共享同一个时间原点，逐字高亮和进度条不会互相抢节奏。
+    property real clockSample: 0
+    property real clockSampleAt: 0
+    property real clockSampleTick: 0
+    // 还没采到过真值时对外暴露 -1，下游据此继续自己采样 / 用宿主回显值，
+    // 免得刚进页面时把进度条瞬间按到 0。
+    property bool clockSampleValid: false
+    function readClock() {
+        if (!root.playerReady || typeof root.player.samplePosition !== "function")
+            return root.clockSample
+        const pos = root.player.samplePosition()
+        if (pos !== root.clockSample) {
+            root.clockSample = pos
+            root.clockSampleTick += 1
+        }
+        root.clockSampleValid = true
+        return pos
+    }
+    FrameAnimation {
+        running: root.visible && root.advancing && Theme.store.motionEnabled
+        onTriggered: {
+            const now = Date.now()
+            if (now - root.clockSampleAt < 16)
+                return
+            root.clockSampleAt = now
+            root.readClock()
+        }
+    }
+    readonly property string title: hasTrack ? String(player.title || qsTr("暂无播放")) : qsTr("暂无播放")
+    readonly property string artist: hasTrack ? String(player.artist || qsTr("选择一首歌曲开始聆听")) : qsTr("选择一首歌曲开始聆听")
+    readonly property string album: playerReady ? String(player.album || "") : ""
+    readonly property var snapshot: playerReady && player.snapshot && typeof player.snapshot === "object" ? player.snapshot : ({})
+
+    readonly property string quality: root.snapshot.effectiveQuality || root.snapshot.quality || ""
+    readonly property var qualityTags: ({
+        "standard": "SD", "higher": "HQ", "flac": "SQ", "hi_res": "HR",
+        "viper_tape": "VPT", "viper_clear": "VPC", "viper_atmos": "VPA", "cloud": "CLD"
+    })
+    readonly property real playerVolume: playerReady && typeof player.volume === "number" ? Math.max(0, Math.min(100, player.volume)) : 80
+    readonly property string qualityLabel: root.snapshot.sourceKind === "cloud" ? qsTr("云盘音频") : ({
+        "standard": qsTr("标准音质"), "higher": qsTr("高品质音频"), "flac": qsTr("无损音频"),
+        "hi_res": qsTr("超高清音频"), "viper_tape": qsTr("蝰蛇母带"),
+        "viper_clear": qsTr("蝰蛇超清"), "viper_atmos": qsTr("蝰蛇全景声")
+    }[root.quality] ?? "")
+    readonly property string qualityTag: root.snapshot.sourceKind === "cloud" ? "CLD" : (root.qualityTags[root.quality] ?? "")
+    readonly property var qualityOptions: [
+        { value: "cloud", label: qsTr("云盘文件"), tag: "CLD" },
+        { value: "standard", label: qsTr("标准"), tag: "SD" },
+        { value: "higher", label: qsTr("高品质"), tag: "HQ" },
+        { value: "flac", label: qsTr("无损"), tag: "SQ" },
+        { value: "hi_res", label: qsTr("Hi-Res"), tag: "HR" },
+        { value: "viper_tape", label: qsTr("蝰蛇母带"), tag: "VPT" },
+        { value: "viper_clear", label: qsTr("蝰蛇超清"), tag: "VPC" },
+        { value: "viper_atmos", label: qsTr("蝰蛇全景声"), tag: "VPA" }
+    ]
+    property bool qualityOpen: false
+    property bool volumePanelOpen: false
+    property bool queuePanelOpen: false
+
+    function openVolumePanel() {
+        root.queuePanelOpen = false;
+        root.qualityOpen = false;
+        root.volumePanelOpen = true;
+    }
+    function openQueuePanel() {
+        root.volumePanelOpen = false;
+        root.qualityOpen = false;
+        root.queuePanelOpen = true;
+    }
+    // 点遮罩关闭：让面板自己走完 120ms 退场（它退完才发 closed），不要直接把 Loader 拔掉。
+    function closePanels() {
+        const active = root.volumePanelOpen ? volumeLoader.item : queueLoader.item
+        if (active && typeof active.dismiss === "function") {
+            active.dismiss()
+            return
+        }
+        root.volumePanelOpen = false
+        root.queuePanelOpen = false
+    }
+
+    property bool favoriteLocal: false
+    readonly property var favorites: playerReady && player.favorites ? player.favorites : null
+    readonly property bool favoriteFromHost: typeof root.snapshot.favorite === "boolean" || (root.favorites && typeof root.favorites.active === "boolean")
+    readonly property bool favoriteOn: root.favoriteFromHost ? (root.snapshot.favorite === true || root.favorites.active === true) : root.favoriteLocal
+    readonly property string favoriteKey: playerReady ? (root.title + "|" + root.artist + "|" + root.album) : ""
+    onFavoriteKeyChanged: root.favoriteLocal = false
+
+    readonly property real speedValue: typeof root.player.speed === "number" && isFinite(root.player.speed) ? root.player.speed : 1
+    readonly property var speedOptions: [0.8, 1.0, 1.2, 1.5]
+
+    // 播放页浮在某条主路由之上：进来时异步读一次，记下这条「底下的路由」。
+    // 从详情页退回时，常驻播放条要凭这条路由名判断「已经回来了」，再把播放页弹回。
+    property string baseRoute: ""
+    function captureRoute() {
+        try {
+            const nav = root.plugin && root.plugin.ui ? root.plugin.ui.navigation : null;
+            if (!nav || typeof nav.read !== "function") return;
+            const op = nav.read();
+            const apply = function () {
+                const name = String((op.result && op.result.name) || "");
+                if (name) root.baseRoute = name;
+            };
+            if (op.finished) apply(); else op.completed.connect(apply);
+        } catch (error) {}
+    }
+    Component.onCompleted: {
+        root.captureRoute()
+        root.syncCover(root.cover)
+        root.loadLyricLookCache()
+        root.watchLyricLook()
+    }
+
+    // —— 宿主「设置 → 播放页 → 全局歌词颜色」——
+    // 插件侧能拿到的是 settings 的 lyrics 域（需要 manifest 声明 hostSettings 能力），
+    // 字段与宿主 LyricAppearance 完全同名；单独指定的颜色优先，跟随封面时取封面强调色，
+    // 三项都没设置才落回华为皮肤自己的默认墨色。
+    property var lyricLook: ({})
+    // 宿主那份是真值；在它到手之前先用上一次缓存垫着，省掉进页面的白色跳变。
+    property bool lyricLookLive: false
+    function lyricCacheFields(look) {
+        const keys = ["textColor", "useCoverColor", "playedColor", "followCoverColor",
+                      "unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor"];
+        const out = {};
+        for (let i = 0; i < keys.length; ++i) out[keys[i]] = look[keys[i]];
+        return out;
+    }
+    function loadLyricLookCache() {
+        try {
+            const op = root.plugin.io.readValue("cache.lyricLook")
+            const take = function () {
+                let value = op && op.result
+                if (typeof value === "string" && value.length > 0) {
+                    try { value = JSON.parse(value) } catch (error) { value = null }
+                }
+                if (root.lyricLookLive || !value || typeof value !== "object")
+                    return
+                if (typeof value.playedColor !== "string" && typeof value.unplayedColor !== "string")
+                    return
+                root.lyricLook = value
+            }
+            take()
+            if (op) {
+                if (op.state === 0 || op.state === 1) op.completed.connect(take)
+                op.changed.connect(take)
+            }
+        } catch (error) {}
+    }
+    readonly property color lyricAccent: {
+        try { return Theme.store.lyricAccent(root.snapshot.coverColor || "transparent") } catch (error) { return "#ffffff" }
+    }
+    function lookColor(textKey, coverKey, key, followKey, fallback) {
+        const look = root.lyricLook || {};
+        const text = look[textKey];
+        if (typeof text === "string" && text.length > 0) return text;
+        if (look[coverKey] === true || look[followKey] === true) return root.lyricAccent;
+        const value = look[key];
+        return typeof value === "string" && value.length > 0 ? value : fallback;
+    }
+    readonly property color lyricPlayedColor: root.lookColor("textColor", "useCoverColor", "playedColor", "followCoverColor", "#ffffff")
+    readonly property color lyricUnplayedColor: root.lookColor("unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor", "#e6d8d0d5")
+    function watchLyricLook() {
+        const apply = function (value) {
+            if (!value || typeof value !== "object")
+                return
+            root.lyricLookLive = true
+            root.lyricLook = value
+            try { root.plugin.io.writeValue("cache.lyricLook", root.lyricCacheFields(value)) } catch (error) {}
+        }
+        try {
+            // read 是异步操作：state 0/1 时结果要等 completed，之后 result 才有效。
+            const op = root.plugin.settings.read("lyrics")
+            const take = function () { apply(op && op.result) }
+            take()
+            if (op) {
+                if (op.state === 0 || op.state === 1) op.completed.connect(take)
+                op.changed.connect(take)
+            }
+        } catch (error) {}
+        // 用户在宿主设置里改全局歌词颜色时同步刷新。
+        try { root.plugin.settings.observe("huawei.lyric.look", "lyrics", apply) } catch (error) {}
+    }
+
+    function armReturn() {
+        try { root.plugin.executeCommand("huawei.return-arm", { "route": root.baseRoute || "home" }) } catch (error) {}
+    }
+
+    // 收起播放页：优先走 playback.page 部件的 close 动作（与右上角收起按钮同一条退出过渡），失败再退回页面命令。
+    function closePlayback() {
+        try {
+            const part = root.plugin && root.plugin.ui && root.plugin.ui.parts
+                ? root.plugin.ui.parts.queryUnique({ "role": "playback.page", "key": "player", "surface": "playback" })
+                : null;
+            if (part && part.valid && part.actions && part.actions.includes("close")) {
+                const op = part.invoke("close");
+                if (op && !(op.finished && op.state === EchoPluginOperation.Failed)) return;
+            }
+        } catch (error) {
+        }
+        try { if (root.page && typeof root.page.command === "function") root.page.command("closePlayback") } catch (error) {}
+    }
+
+    function runCommand(action, args) {
+        if (!root.page || typeof root.page.command !== "function") return;
+        try { root.page.command(action, args || {}) } catch (error) { console.warn("[huawei-music] 页面命令暂不可用：", action); }
+    }
+    function toggleFavorite() {
+        if (!root.hasTrack) return;
+        if (!root.favoriteFromHost) root.favoriteLocal = !root.favoriteLocal;
+        root.runCommand("favorite", { revision: root.playerReady ? root.player.revision : "" });
+    }
+    function popFavorite() {
+        favoriteWrap.scale = 1.16;
+        Qt.callLater(function () { favoriteWrap.scale = 1; });
+    }
+    onFavoriteOnChanged: if (root.visible) root.popFavorite()
+
+    // 换曲入场：歌名上浮 8、歌手 6，和封面淡入同一条 240ms 时长、同一个缓动，
+    // 三件事一起起步，看起来是"整张卡换了一张"，而不是各动各的。
+    function playTrackIntro() { trackIntro.restart() }
+    ParallelAnimation {
+        id: trackIntro
+        NumberAnimation { target: titleLabel; property: "opacity"; from: 0; to: 1; duration: motion.slow; easing.type: Easing.OutCubic }
+        NumberAnimation { target: artistLabel; property: "opacity"; from: 0; to: 1; duration: motion.slow; easing.type: Easing.OutCubic }
+        NumberAnimation { target: titleShift; property: "y"; from: 8; to: 0; duration: motion.slow; easing.type: Easing.OutCubic }
+        NumberAnimation { target: artistShift; property: "y"; from: 6; to: 0; duration: motion.slow; easing.type: Easing.OutCubic }
+    }
+    onCoverChanged: {
+        root.syncCover(root.cover)
+        if (root.visible && root.hasTrack) root.playTrackIntro()
+    }
+    function cycleSpeed() {
+        if (!root.playerReady || typeof root.player.setSpeed !== "function") return;
+        let index = 0;
+        for (let i = 0; i < root.speedOptions.length; ++i) {
+            if (Math.abs(root.speedOptions[i] - root.speedValue) < 0.03) { index = i; break; }
+        }
+        const next = root.speedOptions[(index + 1) % root.speedOptions.length];
+        try { root.player.setSpeed(next) } catch (error) { console.warn("[huawei-music] 倍速暂不可用：", error && error.message ? error.message : error); }
+    }
+    function applyQuality(value) {
+        root.runCommand("quality", { value: value });
+        root.qualityOpen = false;
+    }
+    clip: false
+
+    SpectrumProbe {
+        id: spectrum
+        plugin: root.plugin
+        playing: root.advancing && root.visible && root.page !== null && root.page.active === true
+    }
+
+    // 背景：模糊封面 + 深色渐层，平板版几乎不铺任何面板，靠这层氛围托住整页。
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0; color: "#3a2c33" }
+            GradientStop { position: 0.45; color: "#232026" }
+            GradientStop { position: 1; color: "#15141a" }
+        }
+    }
+    Image {
+        anchors.fill: parent
+        source: root.ambient ? root.cover : ""
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        sourceSize.width: 48
+        sourceSize.height: 48
+        opacity: 0.24
+        // 缩略图是 48px，放大到整页后本身就是柔和的色块；
+        // 之前那层全屏 MultiEffect 模糊（blurMax 180）几乎看不出差别，
+        // 却要在每次切歌/改窗口尺寸时重跑一遍 1500×975 的高斯模糊，已移除。
+        // 去掉模糊后氛围图会偏“实”，这里用更低的透明度和更厚的暗场把它压回背景。
+    }
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0; color: "#6e2b2a30" }
+            GradientStop { position: 0.5; color: "#9e201c22" }
+            GradientStop { position: 1; color: "#e0121016" }
+        }
+    }
+    // 性能：这块红色氛围光原来是「大圆 + MultiEffect 实时模糊」，而且透明度/缩放
+    // 直接跟频谱 60fps 绑定 —— 等于每帧重跑一次 1000px 级的高斯模糊，是最主要的卡顿来源。
+    // 现在换成预烘焙的 glow-red.png（只是贴图缩放，零着色器），观感一致、代价几乎为零。
+    Item {
+        id: ambientGlow
+        x: root.width * -0.18
+        y: root.height * -0.34
+        width: root.width * 0.72
+        height: width
+        opacity: !root.pulse ? 0.04 : (root.spectrumAvailable ? 0.06 + 0.09 * root.spectrumLevel : (root.advancing ? 0.11 : 0.07))
+        scale: 1 + (root.spectrumAvailable ? 0.05 * root.spectrumLevel : (root.pulse && root.advancing ? 0.05 : 0))
+        Image {
+            anchors.centerIn: parent
+            width: parent.width * 1.31
+            height: width
+            source: "../assets/glow-red.png"
+            smooth: true
+            fillMode: Image.PreserveAspectFit
+        }
+        Behavior on opacity { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
+        Behavior on scale { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.ambient; easing.type: Easing.InOutSine } }
+    }
+
+    // 左列：封面 → 歌名/收藏 → 歌手 → 进度 + 五键播控，全部按同一竖轴排布。
+    Item {
+        id: leftCol
+        readonly property real controlsScale: 1.15
+        readonly property real controlsPlayScale: 0.95
+        readonly property real side: root.wide
+            ? Math.min(root.width * 0.315, root.height * 0.455, 520)
+            : Math.min(root.width * 0.68, root.height * 0.42, 420)
+        readonly property real colWidth: Math.round(side * 1.09)
+        readonly property real controlsBox: Math.round(46 + Math.max(72 * controlsScale * controlsPlayScale, 54 * controlsScale) + 10)
+        readonly property real contentHeight: Math.round(side + 26 + 42 + 2 + 22 + 20 + controlsBox)
+
+        x: Math.round(root.width * (root.wide ? 0.105 : 0.08))
+        width: colWidth
+        height: contentHeight
+        y: Math.max(24, Math.round((root.height - contentHeight) / 2 - 6))
+
+        Item {
+            id: coverStage
+            width: leftCol.side
+            height: leftCol.side
+            // 原版里封面比“歌名+进度条”那一栏略窄并居中，进度条两侧各外探约 20px。
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+
+            // 滚轮切歌：用 WheelHandler 而不是 MouseArea，鼠标滚轮归它、点击照旧穿透给宿主，
+            // 不会把封面原本的点击行为吃掉。
+            WheelHandler {
+                enabled: root.wheelGestures && root.hasTrack
+                onWheel: event => {
+                    root.wheelStep(event.angleDelta.y);
+                    event.accepted = true;
+                }
+            }
+
+            // 封面投影原来是一块「圆角黑块 + MultiEffect 模糊」：为了一条很淡的阴影
+            // 单开一层离屏纹理。这里交给下方红色呼吸光去托，直接去掉。
+            // 同上：封面外圈这层红色呼吸光也改贴图，避免频谱每帧触发模糊。
+            Item {
+                id: pulseHalo
+                anchors.centerIn: coverStage
+                anchors.verticalCenterOffset: 8
+                width: coverFrame.width * 1.12
+                height: width
+                opacity: !root.pulse ? 0.02 : (root.spectrumAvailable
+                    ? 0.05 + 0.14 * root.spectrumLevel
+                    : (root.advancing ? 0.13 : 0.04))
+                scale: 1 + (root.spectrumAvailable
+                    ? 0.06 * root.spectrumLevel
+                    : (root.pulse && root.advancing ? 0.03 : 0))
+                Image {
+                    anchors.centerIn: parent
+                    width: parent.width * 1.31
+                    height: width
+                    source: "../assets/glow-red.png"
+                    smooth: true
+                    fillMode: Image.PreserveAspectFit
+                }
+                Behavior on opacity { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
+                Behavior on scale { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.ambient; easing.type: Easing.InOutSine } }
+            }
+            Item {
+                id: coverFrame
+                width: coverStage.width
+                height: width
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: 8
+                // 5.9.4：换歌封面改双缓冲交叉淡入。原来单张 Image 直接换 source，
+                // 异步解码期间 Qt 会先把内容清空（status 变 Loading），于是切歌能看到
+                // 封面“闪一下底色 / 闪一下 ♪”再淡入。现在新图先解码到隐藏那一层，
+                // Ready 之后才交叉淡化，旧封面全程在位，中间不留空帧。
+                Item {
+                    id: coverStack
+                    anchors.fill: parent
+                    layer.enabled: root.coverReady
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskThresholdMin: 0.5
+                        maskSpreadAtMin: 1
+                        autoPaddingEnabled: false
+                        maskSource: coverMask
+                    }
+                    Image {
+                        id: coverA
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        smooth: true
+                        opacity: 0
+                        Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+                        onStatusChanged: if (status === Image.Ready) root.commitCover()
+                    }
+                    Image {
+                        id: coverB
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        smooth: true
+                        opacity: 0
+                        Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+                        onStatusChanged: if (status === Image.Ready) root.commitCover()
+                    }
+                }
+                Item {
+                    id: coverMask
+                    anchors.fill: parent
+                    visible: false
+                    layer.enabled: true
+                    layer.smooth: true
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 12
+                        antialiasing: true
+                        color: "white"
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 12
+                    color: "transparent"
+                    border.width: 1
+                    border.color: "#26ffffff"
+                }
+                Label {
+                    anchors.centerIn: parent
+                    visible: !root.coverReady
+                    text: "♪"
+                    color: "#80ffffff"
+                    font: root.hmFont(64, Theme.regularWeight)
+                }
+                Row {
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 14
+                    anchors.bottomMargin: 14
+                    spacing: 8
+                    Rectangle {
+                        id: qualityBadge
+                        visible: root.qualityTag.length > 0
+                        width: qualityText.implicitWidth + 22
+                        height: 28
+                        radius: 5
+                        color: qualityHover.pressed ? ink.firm : (qualityHover.containsMouse ? ink.wellHot : ink.soft)
+                        border.width: 1
+                        border.color: "#5cffffff"
+                        property string text: root.qualityTag
+                        Accessible.name: qsTr("音质")
+                        Label { id: qualityText; anchors.centerIn: parent; text: parent.text; color: "#f7f3f4"; font: root.hmFont(13, Theme.boldWeight, 0.6) }
+                        MouseArea {
+                            id: qualityHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.qualityOpen = !root.qualityOpen
+                        }
+                        EchoToolTip {
+                            parent: qualityBadge
+                            requestedVisible: qualityHover.containsMouse
+                            text: qsTr("音质")
+                        }
+                    }
+                    Rectangle {
+                        visible: root.snapshot.quality === "viper_atmos"
+                        width: atmosText.implicitWidth + 22
+                        height: 28
+                        radius: 5
+                        color: ink.soft
+                        border.width: 1
+                        border.color: "#5cffffff"
+                        Label { id: atmosText; anchors.centerIn: parent; text: qsTr("空间音频"); color: "#f4eff1"; font: root.hmFont(12, Theme.mediumWeight) }
+                    }
+                }
+            }
+        }
+
+        Item {
+            id: titleRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: coverStage.bottom
+            anchors.topMargin: 24
+            height: 42
+
+            readonly property var trackInfo: {
+                try {
+                    const snap = root.snapshot;
+                    return snap && snap.track ? snap.track : ({});
+                } catch (error) {
+                    return ({});
+                }
+            }
+            readonly property string artistId: {
+                try {
+                    const links = (titleRow.trackInfo && titleRow.trackInfo.artistLinks) || [];
+                    return links.length ? String(links[0].id || "") : "";
+                } catch (error) {
+                    return "";
+                }
+            }
+            readonly property string trackId: {
+                try {
+                    if (!titleRow.trackInfo) return "";
+                    return String(titleRow.trackInfo.songId || titleRow.trackInfo.id || "");
+                } catch (error) {
+                    return "";
+                }
+            }
+
+            // 先跳详情页，成功后再收起播放页；并把「从播放页进的详情」记到 entry.mjs，
+            // 等用户退回原路由时由常驻播放条把播放页重新弹回来。
+            function navigateTo(name, resourceId) {
+                const nav = root.plugin && root.plugin.ui ? root.plugin.ui.navigation : null;
+                if (!nav || typeof nav.navigate !== "function" || !resourceId) return false;
+                try {
+                    root.armReturn();
+                    const op = nav.navigate({ name: name, resourceId: resourceId });
+                    if (!op) return false;
+                    if (op.finished) {
+                        if (op.state === EchoPluginOperation.Succeeded) root.closePlayback();
+                        return true;
+                    }
+                    op.completed.connect(function () {
+                        if (op.state === EchoPluginOperation.Succeeded) root.closePlayback();
+                    });
+                    return true;
+                } catch (error) {
+                    return false;
+                }
+            }
+            function openArtist() { return titleRow.navigateTo("artist-detail", titleRow.artistId); }
+            function openSong() { return titleRow.navigateTo("song-detail", titleRow.trackId); }
+
+            Label {
+                id: titleLabel
+                anchors.left: parent.left
+                anchors.right: actionsRow.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.title
+                transform: Translate { id: titleShift }
+                color: root.hasTrack && titleHover.containsMouse ? "#ffffff" : "#fbf9f8"
+                font: root.hmFont(root.wide ? Math.round(30 + root.width * 0.002) : 24, Theme.semiboldWeight)
+                elide: Text.ElideRight
+                MouseArea {
+                    id: titleHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: root.hasTrack
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: titleRow.openSong()
+                }
+            }
+            Row {
+                id: actionsRow
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Item {
+                    id: pageVolume
+                    width: 36
+                    height: 36
+                    y: 5
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        // 三级反馈：常态 6% 白 → 悬停 12% → 按下 17%，三档都用墨色 token 表达，不缩放图标。
+                        color: pageVolumeHover.pressed ? ink.firm : (pageVolumeHover.containsMouse ? ink.soft : ink.well)
+                        Behavior on color { ColorAnimation { duration: motion.fast } }
+                    }
+                    IconGlyph {
+                        anchors.centerIn: parent
+                        width: 21
+                        height: 21
+                        opacity: root.hasTrack ? (pageVolumeHover.containsMouse ? 1 : 0.78) : 0.3
+                        source: Qt.resolvedUrl(root.playerVolume <= 1 ? "../assets/icon-volume-mute.svg" : root.playerVolume < 50 ? "../assets/icon-volume.svg" : "../assets/icon-volume-high.svg")
+                    }
+                    MouseArea {
+                        id: pageVolumeHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.volumePanelOpen ? root.closePanels() : root.openVolumePanel()
+                    }
+                    EchoToolTip {
+                        parent: pageVolume
+                        // 面板就浮在这个圆钮上方，提示气泡会穿到面板上，开着面板时先收起来。
+                        requestedVisible: pageVolumeHover.containsMouse && !root.volumePanelOpen
+                        text: qsTr("音量")
+                    }
+                }
+                Item {
+                    id: pageSkin
+                    width: 36
+                    height: 36
+                    y: 5
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: pageSkinHover.pressed ? ink.firm : (pageSkinHover.containsMouse ? ink.soft : ink.well)
+                        Behavior on color { ColorAnimation { duration: motion.fast } }
+                    }
+                    EchoIcon {
+                        anchors.centerIn: parent
+                        width: 19
+                        height: 19
+                        name: "shirt"
+                        color: "#f4efef"
+                        opacity: pageSkinHover.containsMouse ? 1 : 0.8
+                    }
+                    MouseArea {
+                        id: pageSkinHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.runCommand("skins")
+                    }
+                    EchoToolTip {
+                        parent: pageSkin
+                        requestedVisible: pageSkinHover.containsMouse
+                        text: qsTr("换肤")
+                    }
+                }
+                Item {
+                    id: favoriteWrap
+                    width: 36
+                    height: 36
+                    y: 5
+                    scale: 1
+                    Behavior on scale { NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: favoriteHover.pressed ? ink.firm : (favoriteHover.containsMouse ? ink.soft : ink.well)
+                        Behavior on color { ColorAnimation { duration: motion.fast } }
+                    }
+                    EchoIcon {
+                        anchors.centerIn: parent
+                        width: 18
+                        height: 18
+                        name: root.favoriteOn ? "heart-filled" : "heart"
+                        color: root.favoriteOn ? "#f04438" : "#f4efef"
+                        opacity: !root.hasTrack ? 0.3 : root.favoriteOn ? 1 : (favoriteHover.containsMouse ? 1 : 0.8)
+                    }
+                    MouseArea {
+                        id: favoriteHover
+                        objectName: "huaweiFavorite"
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: root.hasTrack
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.toggleFavorite()
+                    }
+                    EchoToolTip {
+                        parent: favoriteWrap
+                        requestedVisible: favoriteHover.containsMouse
+                        text: root.favoriteOn ? qsTr("取消收藏") : qsTr("收藏")
+                    }
+                }
+                Rectangle {
+                    id: speedChip
+                    visible: Math.abs(root.speedValue - 1) > 0.03
+                    width: speedText.implicitWidth + 18
+                    height: 26
+                    y: (46 - height) / 2
+                    radius: 13
+                    color: speedHover.pressed ? ink.firm : (speedHover.containsMouse ? ink.wellHot : ink.soft)
+                    Accessible.name: qsTr("倍速")
+                    Label {
+                        id: speedText
+                        anchors.centerIn: parent
+                        text: root.speedValue.toFixed(1) + "x"
+                        color: "#e8dfe2"
+                        font: root.hmFont(12, Theme.mediumWeight)
+                    }
+                    MouseArea {
+                        id: speedHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.cycleSpeed()
+                    }
+                    EchoToolTip {
+                        parent: speedChip
+                        requestedVisible: speedHover.containsMouse
+                        text: qsTr("倍速")
+                    }
+                }
+            }
+        }
+
+        Label {
+            id: artistLabel
+            anchors.left: parent.left
+            anchors.top: titleRow.bottom
+            anchors.topMargin: 2
+            width: Math.min(implicitWidth, parent.width)
+            text: root.artist
+            transform: Translate { id: artistShift }
+            color: titleRow.artistId.length > 0 && artistHover.containsMouse ? "#f4edf0" : "#cfc5cb"
+            font: root.hmFont(16, Theme.regularWeight)
+            elide: Text.ElideRight
+            MouseArea {
+                id: artistHover
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: titleRow.artistId.length > 0
+                cursorShape: Qt.PointingHandCursor
+                onClicked: titleRow.openArtist()
+            }
+        }
+
+        HuaweiControls {
+            id: controls
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: artistLabel.bottom
+            anchors.topMargin: 18
+            height: leftCol.controlsBox
+            scaleFactor: leftCol.controlsScale
+            playScale: leftCol.controlsPlayScale
+            player: root.player
+            page: root.page
+            sharedPosition: root.clockSampleValid ? root.clockSample : -1
+            onQueueRequested: root.openQueuePanel()
+        }
+
+    }
+
+    // 右列：纯歌词，无小标题、无分割线，垂直铺满并左对齐。
+    Item {
+        id: lyricsCol
+        visible: root.wide
+        anchors.left: leftCol.right
+        anchors.leftMargin: Math.round(root.width * 0.085)
+        anchors.right: parent.right
+        anchors.rightMargin: Math.round(root.width * 0.12)
+        anchors.top: leftCol.top
+        // 5.9.3：歌词列顶与封面上沿对齐取 0 —— 之前留了 8px，第一句总是比封面低一口，
+        // 而歌词行的字就落在行顶（LyricLine 已经用 -paintPadding 抵掉了光晕留白），
+        // 所以 0 才是真正的“首句与封面齐平”。
+        anchors.topMargin: 0
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 56
+
+        HuaweiLyrics {
+            anchors.fill: parent
+            page: root.page
+            alignLeft: true
+            baseFont: root.hmFont(Math.round(Math.max(22, root.height * 0.030 * root.lyricScale)), 500)
+            lineGap: typeof root.values.lyricGap === "number" ? root.values.lyricGap : 100
+            playedColor: root.lyricPlayedColor
+            unplayedColor: root.lyricUnplayedColor
+            sharedPosition: root.clockSampleValid ? root.clockSample : -1
+        }
+    }
+
+    // 键盘：页面里没有任何输入框，拿走焦点不影响输入；带修饰键的组合一律放给宿主，
+    // 免得把宿主自己的 Ctrl+ 快捷键吃掉。
+    Item {
+        id: keyCatcher
+        anchors.fill: parent
+        enabled: root.keyShortcuts && root.visible
+        focus: enabled
+        Keys.onPressed: event => {
+            if (event.modifiers !== Qt.NoModifier) return;
+            switch (event.key) {
+            case Qt.Key_Space:
+                if (root.hasTrack) controls.transport("toggle");
+                event.accepted = true;
+                break;
+            case Qt.Key_Left:
+                root.nudgePosition(-5000);
+                event.accepted = true;
+                break;
+            case Qt.Key_Right:
+                root.nudgePosition(5000);
+                event.accepted = true;
+                break;
+            case Qt.Key_Up:
+                root.nudgeVolume(5);
+                event.accepted = true;
+                break;
+            case Qt.Key_Down:
+                root.nudgeVolume(-5);
+                event.accepted = true;
+                break;
+            case Qt.Key_Escape:
+                root.closePanels();
+                event.accepted = true;
+                break;
+            }
+        }
+    }
+
+    // 换肤已并入歌名行动作组，与音量同一套玻璃圆钮
+
+    MouseArea {
+        visible: root.qualityOpen
+        z: 30
+        anchors.fill: parent
+        cursorShape: Qt.ArrowCursor
+        onClicked: root.qualityOpen = false
+    }
+
+    Item {
+        id: qualityPopup
+        visible: root.qualityOpen
+        z: 31
+        width: 208
+        height: qualityColumn.implicitHeight + 18
+        x: Math.max(8, Math.min(root.width - width, qualityBadge.mapToItem(root, qualityBadge.width / 2, 0).x - width / 2))
+        y: {
+            const p = qualityBadge.mapToItem(root, 0, 0);
+            const above = p.y - height - 10;
+            return above > 8 ? above : p.y + qualityBadge.height + 10;
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: 20
+            color: Qt.rgba(0.06, 0.045, 0.055, 0.93)
+            border.width: 1
+            border.color: "#2effffff"
+            layer.enabled: true
+            layer.effect: MultiEffect { blurEnabled: true; blur: 0.3; blurMax: 18 }
+        }
+        ColumnLayout {
+            id: qualityColumn
+            anchors.fill: parent
+            anchors.margins: 9
+            spacing: 2
+            Repeater {
+                model: root.qualityOptions
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool selected: root.quality === modelData.value || (root.snapshot.sourceKind === "cloud" && modelData.value === "cloud")
+                    width: qualityPopup.width - 18
+                    height: 36
+                    radius: 10
+                    color: rowHover.containsMouse ? ink.soft : (selected ? ink.rowOn : "transparent")
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 8
+                        Label {
+                            Layout.preferredWidth: 38
+                            text: modelData.tag
+                            color: "#f04438"
+                            font: root.hmFont(11, Theme.semiboldWeight)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            color: selected ? "#f7c7c4" : "#f2ecef"
+                            elide: Text.ElideRight
+                            font: root.hmFont(12, selected ? Theme.semiboldWeight : Theme.regularWeight)
+                        }
+                        Label {
+                            visible: selected
+                            text: "✓"
+                            color: "#f04438"
+                            font: root.hmFont(12, Theme.boldWeight)
+                        }
+                    }
+                    MouseArea {
+                        id: rowHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.applyQuality(modelData.value)
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        id: panelLayer
+        anchors.fill: parent
+        z: 80
+        // 5.8.5：遮罩跟着面板一起淡，不再"面板淡出、黑幕先没了"。
+        // 面板自己关完（120ms）后，这层再用 180ms 淡出，最后一帧才真正隐藏。
+        opacity: (root.volumePanelOpen || root.queuePanelOpen) ? 1 : 0
+        visible: opacity > 0.001
+        Behavior on opacity { NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#000000"
+            opacity: 0.34
+            MouseArea {
+                anchors.fill: parent
+                onClicked: root.closePanels()
+            }
+        }
+        // 性能：两个面板原来和播放页一起创建（哪怕从没打开过），
+        // 现在改成 Loader 按需实例化 —— 播放页打开时少建两棵子树，首帧明显更轻。
+        Loader {
+            id: volumeLoader
+            active: root.volumePanelOpen
+            width: 300
+            height: 132
+            // 直接浮在音量圆钮正上方（与左列右缘对齐），不压进度条、不压播控排。
+            x: Math.round(leftCol.x + leftCol.width - width)
+            y: Math.round(leftCol.y + titleRow.y - 10 - height)
+            sourceComponent: Component {
+                VolumePanel {
+                    width: volumeLoader.width
+                    height: volumeLoader.height
+                    player: root.player
+                    glass: root.values.glass !== false
+                    onClosed: root.volumePanelOpen = false
+                }
+            }
+        }
+        Loader {
+            id: queueLoader
+            active: root.queuePanelOpen
+            anchors.left: parent.left
+            anchors.leftMargin: 44
+            anchors.top: parent.top
+            anchors.topMargin: 96
+            width: Math.min(430, root.width * 0.40)
+            height: Math.min(400, root.height - 300)
+            sourceComponent: Component {
+                QueuePanel {
+                    player: root.player
+                    width: queueLoader.width
+                    height: queueLoader.height
+                    glass: root.values.glass !== false
+                    onClosed: root.queuePanelOpen = false
+                }
+            }
+        }
+    }
+}
+

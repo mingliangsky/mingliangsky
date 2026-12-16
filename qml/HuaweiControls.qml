@@ -1,0 +1,513 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import EchoMusic.Theme
+import EchoMusic.Controls
+import EchoMusic.Playback
+
+Item {
+    id: root
+
+    // 动效时长统一走 token，见 HmMotion.qml。
+    HmMotion { id: motion }
+    HmInk { id: ink }
+
+    // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
+    function hmFont(pixelSize, weight) {
+        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    }
+    required property var player
+    required property var page
+    // 同一套控件在主窗口底栏与播放页整幅控制条里复用，只按 scaleFactor 缩放。
+    property real scaleFactor: 1
+    // 平板版：播放卵石相对其它按键再放大一档，让中心视觉重心更明确。
+    property real playScale: 1
+    // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，控制条与歌词都读同一个值，
+    // 不再各自调 player.samplePosition()。-1 表示没人提供共享值（主窗底栏场景），
+    // 这时控制条退回自己采样，行为与之前完全一致。
+    property real sharedPosition: -1
+    signal queueRequested
+
+    readonly property bool playerReady: player !== null && typeof player === "object"
+    readonly property var playerClock: playerReady && player.clock && typeof player.clock === "object" ? player.clock : ({})
+    readonly property bool advancing: playerReady && (player.playing === true || playerClock.isAdvancing === true)
+    readonly property bool hasTrack: playerReady && (player.hasTrack === true || String(player.title || "").length > 0 || String(player.coverUrl || "").length > 0)
+    readonly property real durationMs: playerReady && typeof player.durationMs === "number" && player.durationMs >= 0 ? player.durationMs : 0
+    property real shownPosition: playerReady && typeof player.positionMs === "number" ? player.positionMs : 0
+    // 时间文字只精确到秒：单独给一个“整秒”属性，避免每帧都去重建一次 mm:ss 字符串
+    // 并触发 Text 重新排版（这是控制条上最容易被忽略的一处逐帧开销）。
+    readonly property int shownSecond: shownPosition > 0 ? Math.floor(shownPosition / 1000) : 0
+    // 音量：宿主 player.volume 自带 changed 通知，直接绑定即可；
+    // 本地写入（点/滚轮）用一个短时“先行值”顶一阵，等宿主回显靠拢后自动让位，
+    // 这样既跟手又不需要定时器轮询（原来是 600ms 一次常驻 Timer）。
+    property real volumeSnap: playerReady && typeof player.volume === "number" ? player.volume : 80
+    property real volumeEcho: -1
+    property real volumeEchoAt: 0
+    readonly property real volumeValue: {
+        const base = Math.max(0, Math.min(100, typeof root.volumeSnap === "number" && isFinite(root.volumeSnap) ? root.volumeSnap : 80))
+        if (root.volumeEcho < 0) return base
+        if (Date.now() - root.volumeEchoAt > 900) return base
+        if (Math.abs(base - root.volumeEcho) < 1) return base
+        return Math.max(0, Math.min(100, root.volumeEcho))
+    }
+
+    readonly property real playSize: 72 * scaleFactor * playScale
+    readonly property real transportBox: 54 * scaleFactor
+    readonly property real smallBox: 44 * scaleFactor
+    readonly property real transportGlyphW: 27 * scaleFactor
+    readonly property real transportGlyphH: 27 * scaleFactor
+    readonly property real smallGlyph: 21 * scaleFactor
+    // 三级节奏：播放键两侧留 22，跳曲键与次级键之间 26。
+    readonly property real transportGap: 22 * scaleFactor
+    readonly property real unitGap: 26 * scaleFactor
+
+    implicitHeight: Math.round(46 + Math.max(playSize, transportBox) + 10)
+
+    function time(ms) {
+        const total = Math.max(0, Math.floor(ms / 1000));
+        return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
+    }
+    function callPlayer(method, args) {
+        if (!playerReady || typeof player[method] !== "function") return;
+        try { player[method](...args) } catch (error) { console.warn("[huawei-music] 播放器操作暂不可用：", method); }
+    }
+    function transport(action) {
+        if (page && typeof page.command === "function") {
+            try { page.command(action) } catch (error) { console.warn("[huawei-music] 页面命令暂不可用：", action); }
+            return;
+        }
+        callPlayer(action, []);
+    }
+    function seekTo(ms) {
+        const value = Math.round(ms);
+        const revision = playerReady && player.revision !== undefined ? player.revision : "";
+        if (page && typeof page.command === "function") {
+            try { page.command("seek", { value: value, revision: revision }) } catch (error) { console.warn("[huawei-music] 进度命令暂不可用：seek"); }
+            return;
+        }
+        callPlayer("seek", [value]);
+    }
+    function runCommand(action, args) {
+        if (!page || typeof page.command !== "function") return;
+        try { page.command(action, args) } catch (error) { console.warn("[huawei-music] 页面命令暂不可用：", action); }
+    }
+    function setVolume(next) {
+        const v = Math.max(0, Math.min(100, Number(next) || 0));
+        root.volumeEcho = v;
+        root.volumeEchoAt = Date.now();
+        if (root.playerReady && typeof root.player.setVolume === "function") {
+            try { root.player.setVolume(v) } catch (error) { console.warn("[huawei-music] 音量设置暂不可用：", error && error.message ? error.message : error); }
+        }
+    }
+    // 拖拽目标值 / 松手后的“落点保护”：宿主 seek 是异步的，刚松手时采样位置还停在旧值，
+// 若直接刷新会把白点弹回去，看起来就像没跟手。这里等采样值靠拢（或 1s 超时）后再恢复跟随。
+    property real dragTarget: 0
+    property real pendingSeek: -1
+    property real pendingSeekAt: 0
+    function commitSeek() {
+        root.pendingSeek = root.dragTarget
+        root.pendingSeekAt = Date.now()
+        root.seekTo(root.dragTarget)
+    }
+    function refresh() {
+        if (seekMouse.pressed)
+            return
+        if (!playerReady || typeof player.samplePosition !== "function")
+            return
+        const pos = root.sharedPosition >= 0 ? root.sharedPosition : player.samplePosition()
+        if (root.pendingSeek >= 0) {
+            if (Math.abs(pos - root.pendingSeek) > 900 && Date.now() - root.pendingSeekAt < 1000)
+                return
+            root.pendingSeek = -1
+        }
+        root.shownPosition = pos
+    }
+    // 共享采样进来时仍按 30fps 吸收：进度条视觉上连续，但属性推送和重绘次数维持原来的量级。
+    property real sharedAt: 0
+    onSharedPositionChanged: {
+        if (root.sharedPosition < 0)
+            return
+        const now = Date.now()
+        if (now - root.sharedAt < 32)
+            return
+        root.sharedAt = now
+        root.refresh()
+    }
+    Connections {
+        target: root.player
+        function onClockChanged() { root.refresh(); }
+        function onChanged() { root.refresh(); }
+    }
+    FrameAnimation {
+        // 30fps 足够让进度条看起来是连续走的；60fps 只是白白多一倍属性推送与重绘。
+        // 有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
+        running: root.visible && root.advancing && Theme.store.motionEnabled && root.sharedPosition < 0
+        onTriggered: {
+            const now = Date.now()
+            if (now - root.lastTick < 32)
+                return
+            root.lastTick = now
+            root.refresh()
+        }
+    }
+    property real lastTick: 0
+
+    // 进度条滚轮微调：一格约 5 秒。和封面切歌一样做累积阈值，
+    // 高精度滚轮一次小 delta 不会推着进度条乱跑。
+    property real seekWheel: 0
+    property real seekWheelAt: 0
+    function wheelSeek(delta) {
+        if (!root.hasTrack || delta === 0) return
+        const now = Date.now()
+        if (now - root.seekWheelAt > 400) root.seekWheel = 0
+        root.seekWheelAt = now
+        root.seekWheel += delta
+        if (Math.abs(root.seekWheel) < 90) return
+        const forward = root.seekWheel < 0
+        root.seekWheel = 0
+        const target = Math.max(0, Math.min(root.durationMs, root.shownPosition + (forward ? 5000 : -5000)))
+        root.shownPosition = target
+        root.dragTarget = target
+        // 和拖动一样走落点保护：宿主回显还没靠拢时不弹回旧位置。
+        root.pendingSeek = target
+        root.pendingSeekAt = now
+        root.seekTo(target)
+    }
+
+    // 进度条：静止 4px、悬停 6px、按住拖拽 7px，白点常显（9/12/13），全程不做位置动画。
+    // 拖拽时白点外圈加一层柔光，位置严格等于指针位置，松手后才真正下发给宿主。
+    Item {
+        id: seek
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 40
+        readonly property real duration: Math.max(1, root.durationMs)
+        readonly property real ratio: Math.max(0, Math.min(1, root.shownPosition / duration))
+        readonly property real thumbX: rail.width * ratio
+        readonly property bool hot: seekMouse.containsMouse || seekMouse.pressed
+
+        Rectangle {
+            id: rail
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 3
+            height: seek.hot ? 7 : 4
+            radius: height / 2
+            color: seek.hot ? "#4dffffff" : "#30ffffff"
+            Behavior on height { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: motion.fast } }
+        }
+        Rectangle {
+            anchors.left: rail.left
+            anchors.verticalCenter: rail.verticalCenter
+            width: seek.thumbX + thumb.width / 2
+            height: rail.height
+            radius: height / 2
+            color: seek.hot ? "#ffffff" : "#f2eeee"
+            Behavior on color { ColorAnimation { duration: motion.fast } }
+        }
+        Rectangle {
+            id: thumb
+            x: Math.max(-width / 2, Math.min(rail.width - width / 2, rail.width * seek.ratio - width / 2))
+            anchors.verticalCenter: rail.verticalCenter
+            width: seekMouse.pressed ? 13 : (seekMouse.containsMouse ? 12 : 9)
+            height: width
+            radius: width / 2
+            color: "#ffffff"
+            Behavior on width { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width + 14
+                height: width
+                radius: width / 2
+                color: "#2effffff"
+                opacity: seekMouse.pressed ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: motion.fast } }
+            }
+        }
+        Label {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.topMargin: 17
+            text: root.time(root.shownSecond * 1000)
+            // 5.8.4：拖动时左侧时间就是"你要落到哪儿"，直接提成纯白加粗，
+            // 和拇指上的气泡一起充当落点反馈；松手后自动退回常态。
+            color: seekMouse.pressed ? "#ffffff" : (seek.hot ? "#e2d9dd" : "#cdc2c6")
+            font: root.hmFont(12, seekMouse.pressed ? Theme.semiboldWeight : Theme.regularWeight)
+            // 5.9.3：拖动时这两枚时间标签整体让位给落点气泡（原来气泡压在它们身上，
+            // 一拖就是时间和气泡叠字）。只做淡出，不参与布局，松手立刻回来。
+            opacity: seekMouse.pressed ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: motion.fast } }
+        }
+        Label {
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 17
+            text: root.time(seek.duration)
+            color: "#cdc2c6"
+            font: root.hmFont(12, Theme.regularWeight)
+            opacity: seekMouse.pressed ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+        }
+        // 5.8.4：拖动落点气泡。5.9.3 改成“贴住拇指”：横向不再为时间标签让位，
+        // 只按自身半宽收边 —— 气泡中心等于拇指中心，两端也只收到不越界为止；
+        // 纵向从原来的 20 提到 12，紧贴进度条下沿，不再悬空一截。
+        Rectangle {
+            id: dragBubble
+            readonly property real bubbleW: bubbleText.implicitWidth + 18
+            width: bubbleW
+            height: 22
+            radius: 11
+            color: "#f7ffffff"
+            y: 12
+            x: Math.max(2, Math.min(seek.width - width - 2, seek.thumbX - width / 2))
+            // 5.9.5：原来 visible 与 opacity 同源，淡入还没走完就跟着 visible 一起硬切，
+            // 退场更是直接被 visible 掐掉。现在只由 opacity 驱动、visible 跟着阈值走，两头都是淡的。
+            opacity: seekMouse.pressed ? 1 : 0
+            visible: opacity > 0.001
+            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            // 轻阴影：让胶囊跟玻璃底分开一层，拖动时不会被当成又一根进度条。
+            Rectangle {
+                anchors.fill: parent
+                anchors.topMargin: 2
+                anchors.bottomMargin: -2
+                radius: parent.radius
+                color: "#18000000"
+                z: -1
+            }
+            Label {
+                id: bubbleText
+                anchors.centerIn: parent
+                text: root.time(root.shownPosition)
+                color: "#191418"
+                font: root.hmFont(11, Theme.semiboldWeight)
+            }
+        }
+        MouseArea {
+            id: seekMouse
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 32
+            enabled: root.hasTrack
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: Qt.PointingHandCursor
+            function positionAt(mouseX) {
+                const value = Math.max(0, Math.min(1, mouseX / Math.max(1, width))) * seek.duration
+                // 视觉先跟手：立刻把白点和已播段推到位，不做任何动画、不等宿主。
+                root.shownPosition = value
+                root.dragTarget = value
+            }
+            onPressed: mouse => positionAt(mouse.x)
+            onPositionChanged: mouse => { if (pressed) positionAt(mouse.x) }
+            onReleased: root.commitSeek()
+            onCanceled: root.commitSeek()
+        }
+        // 滚轮微调：悬停在进度条上滚动即可 ±5 秒，不必按住拖动。
+        // 拖动过程中不接管滚轮，避免和指针位置打架。
+        WheelHandler {
+            enabled: root.hasTrack && !seekMouse.pressed
+            onWheel: event => {
+                root.wheelSeek(event.angleDelta.y);
+                event.accepted = true;
+            }
+        }
+    }
+
+    Item {
+        id: controlRow
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: seek.bottom
+        anchors.topMargin: 6
+        anchors.bottom: parent.bottom
+
+        Item {
+            id: transportRow
+            anchors.fill: parent
+            readonly property real centerX: width / 2
+            readonly property real playX: centerX - root.playSize / 2
+            Item {
+                id: modeButton
+                x: previousButton.x - root.unitGap - width
+                y: (transportRow.height - height) / 2
+                width: root.smallBox
+                height: width
+                readonly property int mode: root.playerReady && root.player.snapshot ? Number(root.player.snapshot.playMode || 0) : 0
+                readonly property string modeLabel: mode === 1 ? qsTr("单曲循环") : mode === 2 ? qsTr("随机播放") : mode === 3 ? qsTr("顺序播放") : qsTr("列表循环")
+                Accessible.name: modeButton.modeLabel
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: modeHover.pressed ? ink.firm : (modeHover.containsMouse ? ink.soft : "transparent")
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                }
+                IconGlyph {
+                    anchors.centerIn: parent
+                    width: root.smallGlyph
+                    height: root.smallGlyph
+                    visualScale: modeHover.pressed ? 0.95 : (modeHover.containsMouse ? 1.04 : 1)
+                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    source: Qt.resolvedUrl(modeButton.mode === 1 ? "../assets/icon-single.svg" : modeButton.mode === 2 ? "../assets/icon-shuffle.svg" : modeButton.mode === 3 ? "../assets/icon-sequential.svg" : "../assets/icon-repeat.svg")
+                }
+                MouseArea {
+                    id: modeHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.runCommand("mode", { value: (modeButton.mode + 1) % 4 })
+                }
+                EchoToolTip {
+                    parent: modeButton
+                    requestedVisible: modeHover.containsMouse
+                    text: modeButton.modeLabel
+                }
+            }
+
+            Item {
+                id: previousButton
+                x: transportRow.playX - root.transportGap - width
+                y: (transportRow.height - height) / 2
+                width: root.transportBox
+                height: width
+                enabled: root.hasTrack
+                Accessible.name: qsTr("上一首")
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: previousHover.pressed ? ink.firm : (previousHover.containsMouse ? ink.soft : "transparent")
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                }
+                IconGlyph {
+                    anchors.centerIn: parent
+                    width: root.transportGlyphW
+                    height: root.transportGlyphH
+                    opacity: previousButton.enabled ? 1 : 0.35
+                    visualScale: previousHover.pressed ? 0.95 : (previousHover.containsMouse ? 1.04 : 1)
+                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    source: Qt.resolvedUrl("../assets/icon-previous.svg")
+                }
+                MouseArea {
+                    id: previousHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (previousButton.enabled) root.transport("previous")
+                }
+                EchoToolTip {
+                    parent: previousButton
+                    requestedVisible: previousHover.containsMouse && previousButton.enabled
+                    text: qsTr("上一首")
+                }
+            }
+
+            Item {
+                id: playButton
+                x: transportRow.playX
+                y: (transportRow.height - height) / 2
+                width: root.playSize
+                height: width
+                enabled: root.hasTrack
+                readonly property bool playing: root.advancing
+                Accessible.name: playButton.playing ? qsTr("暂停") : qsTr("播放")
+                // 卵石本身就是实心白、三角/双杠在 SVG 里已画成深墨色，外圈不再加任何垫底或光晕：
+                // 卵石不是正圆，任何圆形底都会从边缘漏出一圈，反而显脏。
+                IconGlyph {
+                    anchors.fill: parent
+                    source: Qt.resolvedUrl(playButton.playing ? "../assets/stone-pause.svg" : "../assets/stone-play.svg")
+                    opacity: playButton.enabled ? 1 : 0.35
+                    visualScale: playHover.pressed ? 0.95 : (playHover.containsMouse ? 1.04 : 1)
+                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                }
+                MouseArea {
+                    id: playHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: playButton.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: if (playButton.enabled) root.transport("toggle")
+                }
+                EchoToolTip {
+                    parent: playButton
+                    requestedVisible: playHover.containsMouse && playButton.enabled
+                    text: playButton.playing ? qsTr("暂停") : qsTr("播放")
+                }
+            }
+
+            Item {
+                id: nextButton
+                x: transportRow.playX + root.playSize + root.transportGap
+                y: (transportRow.height - height) / 2
+                width: root.transportBox
+                height: width
+                enabled: root.hasTrack
+                Accessible.name: qsTr("下一首")
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: nextHover.pressed ? ink.firm : (nextHover.containsMouse ? ink.soft : "transparent")
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                }
+                IconGlyph {
+                    anchors.centerIn: parent
+                    width: root.transportGlyphW
+                    height: root.transportGlyphH
+                    opacity: nextButton.enabled ? 1 : 0.35
+                    visualScale: nextHover.pressed ? 0.95 : (nextHover.containsMouse ? 1.04 : 1)
+                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    source: Qt.resolvedUrl("../assets/icon-next.svg")
+                }
+                MouseArea {
+                    id: nextHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (nextButton.enabled) root.transport("next")
+                }
+                EchoToolTip {
+                    parent: nextButton
+                    requestedVisible: nextHover.containsMouse && nextButton.enabled
+                    text: qsTr("下一首")
+                }
+            }
+
+            Item {
+                id: queueButton
+                x: nextButton.x + nextButton.width + root.unitGap
+                y: (transportRow.height - height) / 2
+                width: root.smallBox
+                height: width
+                Accessible.name: qsTr("播放队列")
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: queueHover.pressed ? ink.firm : (queueHover.containsMouse ? ink.soft : "transparent")
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                }
+                IconGlyph {
+                    anchors.centerIn: parent
+                    width: root.smallGlyph
+                    height: root.smallGlyph
+                    visualScale: queueHover.pressed ? 0.95 : (queueHover.containsMouse ? 1.04 : 1)
+                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    source: Qt.resolvedUrl("../assets/icon-queue.svg")
+                }
+                MouseArea {
+                    id: queueHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.queueRequested()
+                }
+                EchoToolTip {
+                    parent: queueButton
+                    requestedVisible: queueHover.containsMouse
+                    text: qsTr("播放队列")
+                }
+            }
+        }
+    }
+}

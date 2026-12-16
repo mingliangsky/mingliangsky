@@ -1,0 +1,316 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import EchoMusic.Theme
+import EchoMusic.Controls
+import EchoMusic.Playback
+import EchoMusic.PluginSdk
+
+// 华为风格歌词：居中对齐、更宽松行距；仍读取宿主歌词模型与当前行状态。
+Item {
+    id: root
+
+    // 动效时长统一走 token，见 HmMotion.qml。
+    HmMotion { id: motion }
+
+    // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
+    function hmFont(pixelSize, weight) {
+        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    }
+    required property EchoPluginViewContext page
+    property font baseFont: Theme.store.lyricBaseFont
+    property color playedColor: Theme.text
+    property color unplayedColor: Theme.secondaryText
+    property color secondaryColor: page.player.lyricsInfo.secondaryFollowCoverColor ? Theme.store.lyricAccent(page.player.snapshot.coverColor) : page.player.lyricsInfo.secondaryColor || unplayedColor
+    property bool alignLeft: false
+    // 行距百分比：100 为基准（字号 × 0.35 的间隙），设置面板里可调 40%~200%。
+    // 基准间隙从 0.7 字压到 0.35 字 —— 原来一行到下一行空得太开，整块歌词是散的。
+    property real lineGap: 100
+    // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，歌词与控制条共用同一个时间原点；
+    // -1 表示没人提供共享值，这时本组件自己采样（和之前一致）。
+    property real sharedPosition: -1
+
+    // —— 对唱标签 ——
+    // 原始歌词是块状结构：「男:海平面远方开始阴霾」下面几句缩进续写，直到「女:…」开新块。
+    // 宿主把「男:」「女:」拆成了单独一行，所以这里做两件事：
+    //   1) 纯标签行收成 0 高，标签作为普通文字「男：」贴在块首那行的行首；
+    //   2) 同块后续的句子整体缩进同一段，正文左边缘和块首对齐 —— 和原始歌词排版一致。
+    // 不再画胶囊徽章：用户要求标签就跟歌词文字一样显示，不要图形化。
+    function rowText(row) {
+        if (!row) return "";
+        if (row.lineText !== undefined) return String(row.lineText);
+        if (row.text !== undefined) return String(row.text);
+        if (row.lyric !== undefined) return String(row.lyric);
+        if (row.content !== undefined) return String(row.content);
+        return "";
+    }
+    // —— 对唱标签（5.9.9 起回到原样）——
+    // 「男：」「女：」「合：」不再塌行、不再挂行首、不再缩进块：
+    // 它们就是歌词里的一行普通文字，按原词的位置跟歌词一起滚。
+    // 之前那套「纯标签行塌成 0 高 + 块首行写标签 + 整列让出标签位」的做法，
+    // 遇到标签与正文交替、或中间夹制作名单的歌，块归属容易断，看着就一行齐一行不齐。
+
+    readonly property var player: page && page.player ? page.player : null
+    readonly property bool playerReady: player !== null && typeof player === "object"
+    readonly property var lyricsInfo: playerReady && player.lyricsInfo ? player.lyricsInfo : ({})
+    readonly property bool live: visible && page.active && Window.window !== null && Window.window.visible && Window.window.visibility !== Window.Minimized
+    property bool followCurrent: true
+    property real renderTime: playerReady ? player.positionMs : 0
+    // 歌词换一次就滚一次当前行。
+    property int lyricRevision: 0
+
+    Connections {
+        target: root.player
+        function onClockChanged() {
+            if (root.live && root.playerReady)
+                root.renderTime = root.player.samplePosition();
+        }
+        function onLyricChanged() {
+            root.lyricRevision += 1;
+            if (root.live && root.followCurrent && !lines.dragging && !lines.flicking)
+                root.scrollToCurrent();
+        }
+    }
+
+    // 原版行为：当前行固定在视口约 30% 高度处，前半段还没到锚点时列表不动，
+    // 第一句歌词因此与封面顶部齐平，不会一开播就整块弹到顶上。
+    // 5.9.3：目标行还没被建出来时，原来用 positionViewAtIndex(Center) 先跳一下，
+    // 再靠 callLater 落回锚点 —— 那一下“整块闪到顶上/中间”就是用户看到的那次跳动。
+    // 现在改成按平均行高估位置、仍然走同一个锚点公式，下一帧再精确抓 item
+    //（最多重试 4 帧），全程只有一次连续滚动，没有二次位移。
+    property int scrollRetry: 0
+    function scrollToCurrent() {
+        if (!playerReady)
+            return
+        const index = root.player.lyricsInfo.currentIndex
+        if (index === undefined || index < 0) {
+            root.scrollRetry = 0
+            lines.contentY = 0
+            return
+        }
+        const anchor = lines.height * 0.30
+        const maxY = Math.max(0, lines.contentHeight - lines.height)
+        const item = lines.itemAtIndex(index)
+        let target
+        if (item) {
+            root.scrollRetry = 0
+            target = item.y - anchor
+        } else {
+            if (root.scrollRetry < 4) {
+                root.scrollRetry += 1
+                Qt.callLater(root.scrollToCurrent)
+            }
+            // 平均行高只用来“先靠过去”，真正的落位仍等 item 就位后重算。
+            const count = Math.max(1, lines.count)
+            target = index * (lines.contentHeight / count) - anchor
+        }
+        lines.contentY = Math.max(0, Math.min(target, maxY))
+    }
+
+    // 窗口尺寸变了（含全屏切换、双栏/单栏切换），视口高度跟着变，锚点要重算一次，
+    // 不然当前行会停在按旧高度算出来的位置上。
+    onHeightChanged: if (live && playerReady && followCurrent && !lines.dragging && !lines.flicking) Qt.callLater(root.scrollToCurrent)
+
+    onLiveChanged: {
+        if (live && playerReady) {
+            renderTime = player.samplePosition()
+            root.followCurrent = true
+            Qt.callLater(root.scrollToCurrent)
+        }
+    }
+
+    FrameAnimation {
+        // 逐字高亮只需要“看得见的平滑”，30fps 与 60fps 肉眼几乎无差，
+        // 但宿主侧取位置、QML 属性推送和整行重绘的次数直接减半。
+        // 5.8.1：逐字高亮是对时间轴最敏感的一处，30fps 会让字块一格一格地跳，
+        // 这里单独放宽到约 55fps；其余按行换色的动画仍由 Behavior 的 token 控制，不受影响。
+        // 有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
+        running: root.live && root.playerReady && root.player.clock && root.player.clock.isAdvancing === true && Theme.store.motionEnabled && root.sharedPosition < 0
+        onTriggered: {
+            const now = Date.now()
+            if (now - root.lastTick < 18)
+                return
+            root.lastTick = now
+            if (root.playerReady)
+                root.renderTime = root.player.samplePosition()
+        }
+    }
+    // 共享采样进来时仍走同一道 18ms 闸门：逐字高亮一秒最多刷 55 次，和自采样时一致。
+    onSharedPositionChanged: {
+        if (root.sharedPosition < 0 || !root.live || !root.playerReady)
+            return
+        const now = Date.now()
+        if (now - root.lastTick < 18)
+            return
+        root.lastTick = now
+        root.renderTime = root.sharedPosition
+    }
+    property real lastTick: 0
+
+    ListView {
+        id: lines
+        anchors.fill: parent
+        clip: true
+        reuseItems: true
+        cacheBuffer: Math.max(0, height)
+        EchoViewPoolGuard {
+            targetView: lines
+        }
+        model: root.live && root.playerReady ? root.player.lyrics : null
+        // 行距跟着字号走：字号调大时行距同比放宽，调小也不会挤成一坨；
+        // 再乘上设置里的行距百分比，用户自己决定"疏"还是"紧"。行高本身已经等于文字高度（没有多余留白），
+        // 所以这里量的就是真实的“行与行之间的距离”，下限给 2px，压到底也不会粘在一起。
+        spacing: Math.round(Math.max(1, root.baseFont.pixelSize * 0.35 * (root.lineGap / 100)))
+        onMovementStarted: if (dragging) root.followCurrent = false
+        onFlickingChanged: if (!flicking && root.followCurrent && root.playerReady)
+            root.scrollToCurrent()
+        Behavior on contentY {
+            enabled: !lines.dragging && !lines.flicking
+            // 5.8.1：换行滚动从 320ms 收到 240ms。一句歌词只走 60px 左右，320ms 会明显“追不上”唱到的地方，
+            // 240ms 起手就跟得上，又还留得住缓出的尾。
+            NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic }
+        }
+
+        delegate: Item {
+            id: line
+            required property int index
+            required property string lineText
+            required property real startMs
+            required property real durationMs
+            required property var words
+            required property string translation
+            required property string romanization
+            // 宿主已经标好哪些行不是歌词（词：/曲：/制作名单），直接沿用它的判断，
+            // 不再靠"前 13 行 + 冒号正则"猜。
+            required property bool filtered
+
+            width: ListView.view.width - (root.alignLeft ? 0 : 48)
+            x: root.alignLeft ? 0 : 24
+            readonly property string secondaryText: [root.player.lyricsInfo.romanization ? line.romanization : "", root.player.lyricsInfo.translation ? line.translation : ""].filter(s => s.length > 0).join("\n")
+            // 主行字体：常规行用基础字号，当前行放大到基础字号的 1.12 倍（并且只取整像素，
+            // 不做非整数缩放 —— 缩放会把笔画边缘重新采样成灰边，字号越大越明显）。
+            readonly property int basePx: Math.round(root.baseFont.pixelSize)
+            readonly property int currentPx: Math.round(basePx * 1.12)
+            // 曲目信息行（歌名 - 歌手 / 作词 / 作曲 / 编曲 / 制作人）不再单独缩小、单独调淡：
+            // 它们跟歌词用同一套字号、字重、颜色和行距，整块看过去才是齐的。
+            readonly property font lineFont: isCurrent ? currentFont : root.baseFont
+            // 行高一律按「当前行字号」预留：每一行都不随当前状态变高变矮，
+            // 换行时下面的歌词不会被顶得往上跳一下（那是之前最容易被看成“页面抖了一下”的地方）。
+            readonly property font slotFont: root.hmFont(currentPx, Theme.semiboldWeight)
+            // 行高只算“字真正占的高度”：LyricLine 的 implicitHeight 里含了一圈 paintPadding
+            // （留给逐字高亮的光晕），按它排行距，行与行之间会凭空多出七八十像素的空白 —— 这就是
+            // 之前行距怎么调都觉得空的原因。文字本身用 textHeight 量，再把控件往上挪 paintPadding，
+            // 让字落在行顶，行距就变成了真实可调的间距。
+            readonly property real textH: {
+                const th = nativeLine.textHeight
+                if (th && th > 0)
+                    return th
+                return Math.max(0, nativeLine.implicitHeight - 2 * nativeLine.paintPadding)
+            }
+            readonly property real mainHeight: textH
+            visible: !line.filtered
+            // 宿目标成非歌词的行（词：/曲：/制作名单）仍然塌掉；「男：」「女：」「合：」这类
+            // 对唱标签不再是隐藏行，按普通歌词行占一行、跟歌词一起滚。
+            height: line.filtered
+                ? 0
+                : ((lineText.length === 0 && secondaryText.length === 0)
+                    ? 0
+                    : Math.round(mainHeight) + 4 + (secondary.visible ? Math.round(secondary.implicitHeight) + 5 : 0))
+            // 性能：视口渐隐（edgeFade）在滚动时是逐帧变化的，所以它只做纯乘法、不带动画；
+            // 真正需要过渡的“当前行/非当前行”明暗放到内层 lineBody 上，只在换行时触发一次。
+            opacity: line.edgeFade
+            // 5.8.1：当前行原来靠 scale 1.04 放大来强调，非整数缩放会让整行文字发虚（放大 4%
+            // 再采样回去，笔画边缘永远对不齐像素栅格）。现在强调只靠字重（semibold）与颜色，
+            // 文字始终落在整像素上，缩放那一档留给封面这种位图元素用。
+            readonly property bool isCurrent: root.playerReady && root.player.lyricsInfo.currentIndex === line.index
+            // 视口上下边缘渐隐：越靠近边界越淡，纯透明度计算，无贴图、无遮罩。
+            readonly property real viewportY: line.y - lines.contentY
+            readonly property bool canScrollUp: lines.contentY > 0.5
+            readonly property bool canScrollDown: lines.contentY < lines.contentHeight - lines.height - 0.5
+            readonly property real edgeFade:
+                (canScrollUp ? Math.min(1, Math.max(0, viewportY / 56)) : 1) *
+                (canScrollDown ? Math.min(1, Math.max(0, (lines.height - viewportY - line.height) / 80)) : 1)
+            readonly property font currentFont: root.hmFont(currentPx, Theme.semiboldWeight)
+
+
+            Item {
+                id: lineBody
+                width: parent.width
+                height: parent.height
+                opacity: line.isCurrent ? 1.0 : Math.max(0.68, 1.0 - Math.abs(line.index - (root.lyricsInfo.currentIndex || 0)) * 0.07)
+                Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+
+            LyricLine {
+                id: nativeLine
+                width: parent.width
+                x: 0
+                // 控件自带一圈 paintPadding 的光晕留白，往上挪掉，字才真正落在行顶。
+                y: -Math.round(nativeLine.paintPadding)
+                height: implicitHeight
+                alignment: root.alignLeft ? Qt.AlignLeft : Qt.AlignHCenter
+                text: line.lineText
+                words: line.words
+                startMs: line.startMs
+                durationMs: line.durationMs
+                timeMs: root.renderTime
+                current: line.isCurrent
+                font: line.lineFont
+                playedColor: root.playedColor
+                unplayedColor: root.unplayedColor
+                animateWords: Theme.store.motionEnabled
+                wrap: true
+            }
+            // 5.9.9：行首不再挂「男：」标签，标签按原词自己成行。
+            Label {
+                id: secondary
+                // LyricLine 自己会按 paintPadding 内缩绘制，小字要跟主行同一条左基线，
+                // 否则短拼音会比中文更靠左探出去一截。
+                x: nativeLine.x + nativeLine.paintPadding
+                y: Math.round(line.mainHeight) + 3
+                width: Math.max(0, parent.width - 2 * nativeLine.paintPadding)
+                horizontalAlignment: root.alignLeft ? Text.AlignLeft : Text.AlignHCenter
+                text: line.secondaryText
+                visible: text.length > 0
+                font: root.hmFont(Math.max(12, root.baseFont.pixelSize * .6), Theme.regularWeight)
+                color: root.secondaryColor
+                wrapMode: Text.Wrap
+            }
+            }
+            TapHandler {
+                cursorShape: Qt.PointingHandCursor
+                // 5.8.3：原来要求 lyricsInfo.scrollable 为真才允许跳转，暂停时这个值是 false，
+                // 于是“点一句歌词想跳过去”在暂停状态下毫无反应。seek 本身在暂停时也有效，直接放开。
+                onTapped: {
+                    if (!root.playerReady)
+                        return
+                    root.followCurrent = true
+                    root.page.command("seek", { value: line.startMs, revision: root.player.revision })
+                    Qt.callLater(root.scrollToCurrent)
+                }
+            }
+        }
+    }
+
+    EchoSoftButton {
+        visible: !root.followCurrent
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        text: qsTr("返回当前行")
+        onClicked: {
+            root.followCurrent = true
+            root.scrollToCurrent()
+        }
+    }
+
+    Label {
+        anchors.centerIn: parent
+        visible: !root.playerReady || lines.count === 0
+        text: qsTr("暂无歌词")
+        color: root.unplayedColor
+        font: root.hmFont(15, Theme.regularWeight)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+    }
+}
+
+

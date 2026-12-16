@@ -1,0 +1,51 @@
+{
+  "format": "echomod",
+  "schemaVersion": 1,
+  "id": "huawei-music-theme",
+  "name": "华为音乐",
+  "version": "1.0.601",
+  "description": "独立实现的华为音乐统一主题：华为红、透明玻璃、平板双栏播放页、收藏、音量与倍速、音质切换、队列管理、真实频谱音浪光效、内嵌音量与队列玻璃面板、收藏动效与原生歌词；评论、分享、复制歌词沿用宿主自带工具列；未开放接口自动跳过并保留默认状态。",
+  "author": "xiesky",
+  "license": "MIT",
+  "icon": "icon.svg",
+  "kind": "qml-js",
+  "entry": "entry.mjs",
+  "requires": {
+    "hostVersion": ">=0.1.9",
+    "sdkVersion": ">=1.0.0 <2.0.0",
+    "features": [
+      "lifecycle",
+      "appearance.themes",
+      "appearance.read",
+      "ui.lyricsPage",
+      "ui.styles",
+      "ui.state",
+      "ui.composition",
+      "playback.context",
+      "playback.controls",
+      "audio.spectrum",
+      "audio.spectrum.frames",
+      "ui.dialogs",
+      "ui.dialogs.height",
+      "commands"
+    ]
+  },
+  "capabilities": ["theme", "lyricsPage", "audioSpectrum", "navigation", "hostSettings"],
+  "contexts": ["main"],
+  "tags": ["华为音乐", "主题", "播放页", "透明玻璃", "HarmonyOS"]
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
