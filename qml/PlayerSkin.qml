@@ -167,6 +167,7 @@ Item {
         { value: "viper_atmos", label: qsTr("蝰蛇全景声"), tag: "VPA" }
     ]
     property bool qualityOpen: false
+    // 分享只有一个入口：宿主右侧工具列那颗（点开走 ctx.sharing 处理器 → 插件的分享卡）。
     property bool volumePanelOpen: false
     property bool queuePanelOpen: false
 
@@ -221,6 +222,29 @@ Item {
         root.syncCover(root.cover)
         root.loadLyricLookCache()
         root.watchLyricLook()
+        root.showShareNotice()
+    }
+
+    // —— 分享弹窗提示接力 ——
+    // 分享弹窗（ShareSheet）自己的 toast 画在弹窗底部，弹窗一关卡就跟着消失；
+    // 所以弹窗把提示写进插件共享的 ui.state（shareNotice），这里接住在主窗口弹正式提示。
+    property double shareNoticeSeq: 0
+    function showShareNotice() {
+        try {
+            const ui = root.plugin ? root.plugin.ui : null
+            const n = ui && ui.state ? ui.state["shareNotice"] : null
+            if (!n || typeof n !== "object" || !n.seq) return
+            if (Number(n.seq) === root.shareNoticeSeq) return
+            root.shareNoticeSeq = Number(n.seq)
+            const text = String(n.text || "")
+            if (text.length === 0 || !root.plugin || !root.plugin.toast) return
+            if (n.kind === "warn") root.plugin.toast.warning(text)
+            else root.plugin.toast.success(text)
+        } catch (error) {}
+    }
+    Connections {
+        target: root.plugin && root.plugin.ui ? root.plugin.ui : null
+        function onStateChanged() { root.showShareNotice() }
     }
 
     // —— 宿主「设置 → 播放页 → 全局歌词颜色」——
@@ -277,6 +301,7 @@ Item {
                 return
             root.lyricLookLive = true
             root.lyricLook = value
+            // 宿主 lyrics 域只取歌词墨色用；进度条吸附在 HuaweiControls 里固定照抄宿主规则。
             try { root.plugin.io.writeValue("cache.lyricLook", root.lyricCacheFields(value)) } catch (error) {}
         }
         try {
@@ -873,13 +898,23 @@ Item {
 
     // 键盘：页面里没有任何输入框，拿走焦点不影响输入；带修饰键的组合一律放给宿主，
     // 免得把宿主自己的 Ctrl+ 快捷键吃掉。
+    // Esc 是两级：有面板先收面板，没有面板就直接退出播放页回到主界面（与宿主习惯一致）。
     Item {
         id: keyCatcher
         anchors.fill: parent
-        enabled: root.keyShortcuts && root.visible
+        enabled: root.visible
         focus: enabled
         Keys.onPressed: event => {
             if (event.modifiers !== Qt.NoModifier) return;
+            if (event.key === Qt.Key_Escape) {
+                const panelOpen = root.volumePanelOpen || root.queuePanelOpen || root.qualityOpen;
+                if (panelOpen) root.closePanels();
+                else root.closePlayback();
+                if (root.qualityOpen) root.qualityOpen = false;
+                event.accepted = true;
+                return;
+            }
+            if (!root.keyShortcuts) return;
             switch (event.key) {
             case Qt.Key_Space:
                 if (root.hasTrack) controls.transport("toggle");
@@ -901,15 +936,66 @@ Item {
                 root.nudgeVolume(-5);
                 event.accepted = true;
                 break;
-            case Qt.Key_Escape:
-                root.closePanels();
-                event.accepted = true;
-                break;
             }
         }
     }
 
     // 换肤已并入歌名行动作组，与音量同一套玻璃圆钮
+
+    // ── 右侧歌词工具列的提示词补全 ──
+    // 宿主那一列按钮里，「复制歌词」没有自己的提示词（选择歌词、偏移、翻译音译都有），
+    // 其余按钮的提示又是宿主自己画的，样式跟插件两套。
+    // 这里读公开 part 的 hovered 状态，用插件同款 EchoToolTip 补一个：只读不写，
+    // 不铺鼠标区、不吃点击，按钮本身的悬停与点击行为一点不受影响。
+    readonly property string railTipKey: "lyricTextAction-copy"
+    property var railTipRef: null
+    property string railTipText: ""
+    property rect railTipRect: Qt.rect(0, 0, 0, 0)
+
+    function refreshRailTip() {
+        try {
+            const parts = root.plugin && root.plugin.ui ? root.plugin.ui.parts : null
+            if (!parts || typeof parts.query !== "function") return;
+            let ref = root.railTipRef
+            if (!ref || ref.valid !== true)
+                ref = parts.query({ surface: "playback", key: root.railTipKey })
+            root.railTipRef = ref
+            const hovered = ref && ref.valid === true && ref.state && ref.state.hovered === true
+            if (!hovered) {
+                if (root.railTipText !== "") root.railTipText = ""
+                return
+            }
+            const g = ref.geometry
+            root.railTipRect = Qt.rect(g.x, g.y, g.width, g.height)
+            if (root.railTipText !== "复制歌词") root.railTipText = "复制歌词"
+        } catch (error) {
+        }
+    }
+
+    Timer {
+        interval: 120
+        repeat: true
+        running: root.visible
+        onTriggered: root.refreshRailTip()
+    }
+
+    // 提示气泡用宿主同款 EchoToolTip（它自己走浮层，不会被右侧工具列盖住），
+    // 位置按按钮实时坐标算；它默认钉在锚点上方，这里把锚点下压，让气泡在按钮上垂直居中。
+    Item {
+        id: railTipAnchor
+        visible: root.railTipText !== ""
+        z: 40
+        width: root.railTipRect.width
+        height: root.railTipRect.height
+        readonly property point scenePoint: root.mapFromItem(null, root.railTipRect.x, root.railTipRect.y)
+        x: scenePoint.x
+        y: scenePoint.y + 22
+        EchoToolTip {
+            parent: railTipAnchor
+            requestedVisible: root.railTipText !== ""
+            text: root.railTipText
+        }
+    }
 
     MouseArea {
         visible: root.qualityOpen
@@ -1050,5 +1136,7 @@ Item {
             }
         }
     }
-}
 
+    // 分享卡不在这里：点宿主右侧工具列的分享图标会走 ctx.sharing 处理器，
+    // 由 entry.mjs 弹出 qml/ShareSheet.qml（同一张华为风卡面），全页只有一个分享入口。
+}

@@ -135,6 +135,74 @@ function registerReturnBridge(ctx) {
   if (consume && typeof consume.dispose === "function") bridgeHandles.push(consume);
 }
 
+// 宿主右侧工具列的「分享」没有公开 part，改不了它的样式和提示；
+// 但分享动作本身走 ctx.sharing，注册处理器就能把本轮分享接过来，
+// 弹出的就是插件这张华为风分享卡（复制链接 / 复制文字 / 复制分享卡图片）。
+// 播放页不再自建分享按钮，全页只有宿主工具列这一个分享入口。
+let shareLease = null;
+const SHARE_PANEL = "qml/ShareSheet.qml";
+
+function shareField(value) {
+  return typeof value === "string" ? value : "";
+}
+
+function sharePayloadOf(input) {
+  const meta = object(input) && object(input.metadata) ? input.metadata : {};
+  const pick = function (key) {
+    const value = meta[key];
+    if (typeof value === "string") return value;
+    if (Array.isArray(value) && value.length > 0 && typeof value[0] === "string") return value.join(" / ");
+    return "";
+  };
+  const target = object(input) && object(input.target) ? input.target : {};
+  return {
+    title: shareField(input && input.title) || pick("title"),
+    artist: pick("artist") || pick("artists"),
+    album: pick("album"),
+    cover: pick("cover") || pick("coverUrl") || pick("cover_url") || pick("artwork") || pick("picUrl"),
+    hash: target.type === "song" && typeof target.id === "string" ? target.id : "",
+    url: shareField(input && input.url),
+    appUrl: shareField(input && input.appUrl),
+    text: shareField(input && input.text)
+  };
+}
+
+function presentSharePanel(ctx, input) {
+  const payload = sharePayloadOf(input);
+  if (!payload.url && !payload.appUrl && !payload.text) return false;
+  try { ctx.io.writeValue("share.panel", payload); } catch (error) { /* 存储不可用就退回宿主默认行为 */ }
+  const op = safeCall(ctx.ui, "showDialog", [{
+    component: SHARE_PANEL,
+    width: 432,
+    height: 688,
+    modal: true,
+    closeOnMask: true
+  }], "分享面板");
+  return !!(op && op.id);
+}
+
+function installShareHandler(ctx) {
+  if (shareLease) return;
+  shareLease = safeCall(ctx.sharing, "registerHandler", ["huawei-share-panel", {
+    types: ["song"],
+    handle: function (input) { return presentSharePanel(ctx, input); }
+  }], "分享处理器注册");
+}
+
+function registerShareBridge(ctx) {
+  if (!hasMethod(ctx.sharing, "registerHandler")) return;
+  const permissions = ctx.permissions;
+  if (hasMethod(permissions, "granted") && permissions.granted("sharing")) {
+    installShareHandler(ctx);
+    return;
+  }
+  const op = safeCall(permissions, "request", ["sharing", "在宿主分享入口里同时提供复制链接与复制文字"], "分享授权");
+  if (!op) return;
+  const done = function () { if (op.state === 2) installShareHandler(ctx); };
+  if (op.completed && typeof op.completed.connect === "function") op.completed.connect(done);
+  else done();
+}
+
 function hasApi(api) {
   return object(api);
 }
@@ -182,12 +250,34 @@ function applyUiStyleRules(ui) {
   }
 }
 
+// 重装/更新之后宿主会把播放页皮肤回退成自带的封面样式（皮肤实例在文件被替换时销毁，
+// 宿主按「皮肤失败即回封面并重置选择」的规则处理），而整站主题是保留的。
+// 这里只在「主题还是华为、皮肤停在宿主默认」这一种组合下把皮肤自己接回来：
+// 用户手动选过其它宿主皮肤（写真、简洁歌词…）时不抢，尊重显式选择。
+const HOST_DEFAULT_SKINS = ["", "cover", "default"];
+
+function ensureSkinSelection(appearance) {
+  if (!hasMethod(appearance, "useSkin")) return;
+  let snapshot = null;
+  try { snapshot = appearance.snapshot || null; } catch (error) { snapshot = null; }
+  if (!object(snapshot) || snapshot.previewing === true) return;
+  const selected = String(snapshot.selectedSkin == null ? "" : snapshot.selectedSkin);
+  const theme = String(snapshot.selectedTheme == null ? "" : snapshot.selectedTheme);
+  if (selected.indexOf(SKIN_ID) >= 0) return;
+  if (theme.indexOf(THEME_ID) < 0) return;
+  if (HOST_DEFAULT_SKINS.indexOf(selected) < 0) return;
+  const applied = safeCall(appearance, "useSkin", [SKIN_ID], "播放页皮肤自愈");
+  if (applied) console.info("[huawei-music] 播放页皮肤曾被宿主回退为默认，已自动恢复为「华为音乐播放页」。");
+}
+
 function activate(ctx) {
   const appearance = (object(ctx) && (ctx.theme || ctx.appearance)) || null;
+  const appearanceApi = (object(ctx) && ctx.appearance) || null;
   const ui = (object(ctx) && ctx.ui) || null;
   const lyricsPage = hasApi(ui) ? ui.lyricsPage || null : null;
 
   registerReturnBridge(ctx);
+  registerShareBridge(ctx);
   applyUiStyleRules(ui);
 
   // TODO(plugin-api): 当宿主后续开放主题注册句柄时，此分支会自动恢复；当前缺失仅跳过主题，不阻断插件激活。
@@ -195,6 +285,15 @@ function activate(ctx) {
 
   // TODO(plugin-api): 当宿主后续开放播放页皮肤注册句柄时，此分支会自动恢复；当前缺失仅跳过皮肤，不回滚主题。
   skinLease = safeCall(lyricsPage, "registerSkin", [SKIN_DEFINITION], "播放页皮肤注册");
+
+  // 皮肤注册完成后再自愈，否则 useSkin 找不到目标。
+  // 刚切换安装来源那一次，皮肤注册可能还没提交完，1.2s 后再补看一次，避免偶发不生效。
+  if (skinLease) {
+    ensureSkinSelection(appearanceApi);
+    safeCall(ctx, "setTimer", ["huawei.skin-heal", 1200, false, function () {
+      ensureSkinSelection(appearanceApi);
+    }], "皮肤自愈补检");
+  }
 }
 
 function deactivate() {
@@ -206,6 +305,8 @@ function deactivate() {
   for (const handle of bridgeHandles)
     if (handle && typeof handle.dispose === "function") handle.dispose();
   bridgeHandles = [];
+  if (shareLease && typeof shareLease.dispose === "function") shareLease.dispose();
+  shareLease = null;
   returnRoute = "";
   themeLease = null;
   skinLease = null;

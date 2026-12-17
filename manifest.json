@@ -3,8 +3,8 @@
   "schemaVersion": 1,
   "id": "huawei-music-theme",
   "name": "华为音乐",
-  "version": "1.0.604",
-  "description": "独立实现的华为音乐统一主题：华为红、透明玻璃、平板双栏播放页、收藏、音量与倍速、音质切换、队列管理、真实频谱音浪光效、内嵌音量与队列玻璃面板、收藏动效与原生歌词；评论、分享、复制歌词沿用宿主自带工具列；未开放接口自动跳过并保留默认状态。",
+  "version": "1.0.612",
+  "description": "独立实现的华为音乐统一主题：华为红、透明玻璃、平板双栏播放页、收藏、音量与倍速、音质切换、队列管理、真实频谱音浪光效、内嵌音量与队列玻璃面板、收藏动效与原生歌词；评论、复制歌词沿用宿主自带工具列，分享统一走宿主右侧工具列的分享入口（插件接管的华为风分享卡：复制链接 / 复制文字 / 复制分享卡图片）；未开放接口自动跳过并保留默认状态。",
   "author": "mingliangsky",
   "license": "MIT",
   "icon": "icon.svg",
@@ -28,7 +28,11 @@
       "audio.spectrum.frames",
       "ui.dialogs",
       "ui.dialogs.height",
-      "commands"
+      "clipboard.write",
+      "clipboard.writeImageCapture",
+      "commands",
+      "sharing.handlers",
+      "sharing.operations"
     ]
   },
   "capabilities": [
@@ -36,7 +40,8 @@
     "lyricsPage",
     "audioSpectrum",
     "navigation",
-    "hostSettings"
+    "hostSettings",
+    "sharing"
   ],
   "contexts": [
     "main"
@@ -49,7 +54,7 @@
     "HarmonyOS"
   ],
   "distribution": {
-    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.0.604/huawei-music-theme-1.0.604.echomod",
-    "sha256": "9f18ca9ce34332bfeae59ab4f03000f23f27739c0193446b866cd965797e43fd"
+    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.0.612/huawei-music-theme-1.0.612.echomod",
+    "sha256": "aa5779b18ab3852fd8cf87fb71e9ba58837b6623e9a3f6cb50bf09f56ccb7253"
   }
 }

@@ -104,10 +104,73 @@ Item {
     property real dragTarget: 0
     property real pendingSeek: -1
     property real pendingSeekAt: 0
+
+    // —— 歌词吸附 ——
+    // 宿主 0.1.14 给自带进度条加了「点击/拖动对齐歌词句首」，我们这条是自绘的，所以得自己算一次。
+    // 行为不自己定：完整照抄宿主规则，插件侧不再提供任何档位设置。
+    // 说明：宿主的 snapToLyric 开关没有开放给插件读（playback / lyrics 域都没有这个字段），
+    // 因此这里固定按宿主「开关打开时」的规则走，不设开关、不设档位。
+    // 宿主规则：距下一句 2.5 秒内对齐下一句，否则回当前句首，最多回退 10 秒。
+    property real hostNextWindow: 2500
+    property real hostBackLimit: 10000
+    property string lyricCacheRev: ""
+    property var lyricCacheStarts: []
+
+    function lyricLineStarts() {
+        if (!root.playerReady || typeof player.lyricSnapshot !== "function") return []
+        let snapshot = null
+        try { snapshot = player.lyricSnapshot() } catch (error) { return [] }
+        if (!snapshot || !snapshot.lines) return []
+        const revision = String(snapshot.revision || "")
+        if (revision.length > 0 && revision === root.lyricCacheRev) return root.lyricCacheStarts
+        const offset = typeof snapshot.offsetMs === "number" && isFinite(snapshot.offsetMs) ? snapshot.offsetMs : 0
+        const lines = snapshot.lines
+        const out = []
+        for (let i = 0; i < lines.length; ++i) {
+            const start = Number(lines[i].startMs)
+            if (!isFinite(start)) continue
+            const at = start + offset
+            if (at < 0) continue
+            // 同一句可能重复给出多个时间点，顺手去重排序，二分才不会踩坑。
+            if (out.length > 0 && at <= out[out.length - 1]) continue
+            out.push(at)
+        }
+        root.lyricCacheRev = revision
+        root.lyricCacheStarts = out
+        return out
+    }
+
+    function lyricSnapTarget(ms) {
+        const starts = root.lyricLineStarts()
+        if (starts.length === 0) return ms
+        // lowerBound：第一个 >= ms 的句首下标；prev 是它前一句。
+        let lo = 0
+        let hi = starts.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (starts[mid] < ms) lo = mid + 1
+            else hi = mid
+        }
+        const nextIndex = lo
+        const nextStart = nextIndex < starts.length ? starts[nextIndex] : -1
+        const prevStart = nextIndex > 0 ? starts[nextIndex - 1] : -1
+
+        if (nextStart >= 0 && nextStart - ms <= root.hostNextWindow) return nextStart
+        if (prevStart >= 0 && ms - prevStart <= root.hostBackLimit) return prevStart
+        return ms
+    }
+
     function commitSeek() {
-        root.pendingSeek = root.dragTarget
+        const requested = root.dragTarget
+        const target = root.lyricSnapTarget(requested)
+        if (target !== requested) {
+            // 吸附后的落点要立刻反映到白点和气泡上，否则松手瞬间看着像弹回去了。
+            root.dragTarget = target
+            root.shownPosition = target
+        }
+        root.pendingSeek = target
         root.pendingSeekAt = Date.now()
-        root.seekTo(root.dragTarget)
+        root.seekTo(target)
     }
     function refresh() {
         if (seekMouse.pressed)
