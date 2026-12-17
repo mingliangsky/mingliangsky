@@ -33,6 +33,58 @@ Item {
     readonly property bool advancing: playerReady && (player.playing === true || playerClock.isAdvancing === true)
     readonly property bool hasTrack: playerReady && (player.hasTrack === true || String(player.title || "").length > 0 || String(player.coverUrl || "").length > 0)
     readonly property real durationMs: playerReady && typeof player.durationMs === "number" && player.durationMs >= 0 ? player.durationMs : 0
+    readonly property var snapshot: {
+        if (!root.playerReady || !root.player.snapshot || typeof root.player.snapshot !== "object") return ({})
+        return root.player.snapshot
+    }
+    readonly property bool live: {
+        if (root.playerClock && root.playerClock.live === true) return true
+        if (root.snapshot.live === true) return true
+        return String(root.snapshot.timelineKind || "") === "live"
+    }
+    readonly property bool seekable: {
+        if (root.playerClock && root.playerClock.seekable === false) return false
+        if (root.snapshot.seekable === false) return false
+        return true
+    }
+    readonly property bool loading: {
+        if (root.playerClock && root.playerClock.displayState === "loading") return true
+        return root.snapshot.loading === true
+    }
+    readonly property string busyReason: {
+        const clockReason = root.playerClock && typeof root.playerClock.busyReason === "string" ? root.playerClock.busyReason : ""
+        if (clockReason.length > 0) return clockReason
+        const snapReason = typeof root.snapshot.busyReason === "string" ? root.snapshot.busyReason : ""
+        if (snapReason.length > 0) return snapReason
+        const clockState = root.playerClock && typeof root.playerClock.displayState === "string" ? root.playerClock.displayState : ""
+        const state = clockState.length > 0 ? clockState : String(root.snapshot.displayState || "")
+        if (state === "seeking") return "seek"
+        if (state === "buffering") return "buffering"
+        return ""
+    }
+    readonly property bool busy: root.busyReason.length > 0
+    // 与宿主进度条同一套可用条件：有曲目、可跳转、不在加载中，直播不显示可拖动进度条。
+    readonly property bool progressInteractive: root.hasTrack && root.seekable && !root.loading && !root.live
+    // 宿主当前曲目的高潮标记（0–1 归一化区间）。清单声明 playback.climax 后可直接读取。
+    property int climaxTick: 0
+    readonly property var climaxMarks: {
+        root.climaxTick
+        const out = []
+        if (!root.playerReady || !root.player.climax) return out
+        let count = 0
+        try { count = Number(root.player.climax.count || 0) } catch (error) { count = 0 }
+        for (let i = 0; i < count; ++i) {
+            try {
+                const row = root.player.climax.row(i)
+                if (!row) continue
+                const start = Number(row.start)
+                const end = Number(row.end)
+                if (!isFinite(start) || !isFinite(end)) continue
+                out.push({ start: Math.max(0, Math.min(1, start)), end: Math.max(0, Math.min(1, end)) })
+            } catch (error) {}
+        }
+        return out
+    }
     property real shownPosition: playerReady && typeof player.positionMs === "number" ? player.positionMs : 0
     // 时间文字只精确到秒：单独给一个“整秒”属性，避免每帧都去重建一次 mm:ss 字符串
     // 并触发 Text 重新排版（这是控制条上最容易被忽略的一处逐帧开销）。
@@ -113,31 +165,60 @@ Item {
     // 宿主规则：距下一句 2.5 秒内对齐下一句，否则回当前句首，最多回退 10 秒。
     property real hostNextWindow: 2500
     property real hostBackLimit: 10000
-    property string lyricCacheRev: ""
-    property var lyricCacheStarts: []
+    // 缓存放在普通 JS 对象里原地更新，避免在悬停预览的绑定求值中写入 QML 属性触发绑定循环。
+    property var lyricCache: ({ revision: "", starts: [], lines: [] })
 
-    function lyricLineStarts() {
-        if (!root.playerReady || typeof player.lyricSnapshot !== "function") return []
+    function lyricDocument() {
+        if (!root.playerReady || typeof player.lyricSnapshot !== "function") return { starts: [], lines: [] }
         let snapshot = null
-        try { snapshot = player.lyricSnapshot() } catch (error) { return [] }
-        if (!snapshot || !snapshot.lines) return []
+        try { snapshot = player.lyricSnapshot() } catch (error) { return { starts: [], lines: [] } }
+        if (!snapshot || !snapshot.lines) return { starts: [], lines: [] }
         const revision = String(snapshot.revision || "")
-        if (revision.length > 0 && revision === root.lyricCacheRev) return root.lyricCacheStarts
+        const cache = root.lyricCache
+        if (revision.length > 0 && revision === cache.revision)
+            return { starts: cache.starts, lines: cache.lines }
         const offset = typeof snapshot.offsetMs === "number" && isFinite(snapshot.offsetMs) ? snapshot.offsetMs : 0
         const lines = snapshot.lines
-        const out = []
+        const starts = []
+        const entries = []
         for (let i = 0; i < lines.length; ++i) {
-            const start = Number(lines[i].startMs)
+            const raw = lines[i] || {}
+            if (raw.filtered === true) continue
+            const text = String(raw.lineText || "").trim()
+            if (text.length === 0) continue
+            const start = Number(raw.startMs)
             if (!isFinite(start)) continue
             const at = start + offset
             if (at < 0) continue
             // 同一句可能重复给出多个时间点，顺手去重排序，二分才不会踩坑。
-            if (out.length > 0 && at <= out[out.length - 1]) continue
-            out.push(at)
+            if (starts.length > 0 && at <= starts[starts.length - 1]) continue
+            starts.push(at)
+            entries.push({ at: at, text: text })
         }
-        root.lyricCacheRev = revision
-        root.lyricCacheStarts = out
-        return out
+        cache.revision = revision
+        cache.starts = starts
+        cache.lines = entries
+        return { starts: starts, lines: entries }
+    }
+
+    function lyricLineStarts() {
+        return root.lyricDocument().starts
+    }
+
+    // 与宿主滑块提示一致：预览位置落在哪一句，就显示哪一句歌词。
+    function lyricPreviewAt(ms) {
+        const doc = root.lyricDocument()
+        const starts = doc.starts
+        if (starts.length === 0) return ""
+        let lo = 0
+        let hi = starts.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (starts[mid] <= ms) lo = mid + 1
+            else hi = mid
+        }
+        const index = lo - 1
+        return index >= 0 && index < doc.lines.length ? doc.lines[index].text : ""
     }
 
     function lyricSnapTarget(ms) {
@@ -161,6 +242,7 @@ Item {
     }
 
     function commitSeek() {
+        if (!root.progressInteractive) return
         const requested = root.dragTarget
         const target = root.lyricSnapTarget(requested)
         if (target !== requested) {
@@ -201,6 +283,10 @@ Item {
         function onClockChanged() { root.refresh(); }
         function onChanged() { root.refresh(); }
     }
+    Connections {
+        target: root.playerReady && root.player.climax ? root.player.climax : null
+        function onChanged() { root.climaxTick += 1 }
+    }
     FrameAnimation {
         // 30fps 足够让进度条看起来是连续走的；60fps 只是白白多一倍属性推送与重绘。
         // 有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
@@ -220,7 +306,7 @@ Item {
     property real seekWheel: 0
     property real seekWheelAt: 0
     function wheelSeek(delta) {
-        if (!root.hasTrack || delta === 0) return
+        if (!root.progressInteractive || delta === 0) return
         const now = Date.now()
         if (now - root.seekWheelAt > 400) root.seekWheel = 0
         root.seekWheelAt = now
@@ -238,17 +324,28 @@ Item {
     }
 
     // 进度条：静止 4px、悬停 6px、按住拖拽 7px，白点常显（9/12/13），全程不做位置动画。
-    // 拖拽时白点外圈加一层柔光，位置严格等于指针位置，松手后才真正下发给宿主。
+    // 对齐宿主播放页进度条：当前曲目高潮标记、悬停时间与歌词预览、拖动时实时吸附歌词句首、
+    // 加载/缓冲/直播的可用状态统一按宿主快照字段判断；外观仍保留华为白条样式。
     Item {
         id: seek
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         height: 40
+        opacity: root.live || root.progressInteractive ? 1 : 0.55
+        Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
         readonly property real duration: Math.max(1, root.durationMs)
         readonly property real ratio: Math.max(0, Math.min(1, root.shownPosition / duration))
         readonly property real thumbX: rail.width * ratio
-        readonly property bool hot: seekMouse.containsMouse || seekMouse.pressed
+        readonly property bool interactive: root.progressInteractive
+        readonly property bool hot: interactive && (seekMouse.containsMouse || seekMouse.pressed)
+        readonly property real pointerX: Math.max(0, Math.min(width, seekMouse.mouseX))
+        readonly property real pointerRatio: width > 0 ? Math.max(0, Math.min(1, pointerX / width)) : 0
+        readonly property real previewMs: seekMouse.pressed ? root.shownPosition : root.lyricSnapTarget(seek.duration * seek.pointerRatio)
+        readonly property string previewLyric: root.lyricPreviewAt(seek.previewMs)
+        readonly property bool previewVisible: interactive && root.hasTrack && root.durationMs > 0 && (seekMouse.containsMouse || seekMouse.pressed)
+        readonly property real previewAnchorX: seekMouse.pressed ? seek.thumbX : seek.pointerX
+        Accessible.name: root.busyReason === "" ? qsTr("播放进度") : root.busyReason === "seek" ? qsTr("播放进度，定位中") : qsTr("播放进度，缓冲中")
 
         Rectangle {
             id: rail
@@ -258,21 +355,64 @@ Item {
             anchors.topMargin: 3
             height: seek.hot ? 7 : 4
             radius: height / 2
+            visible: !root.live
             color: seek.hot ? "#4dffffff" : "#30ffffff"
             Behavior on height { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             Behavior on color { ColorAnimation { duration: motion.fast } }
         }
+        // 当前曲目的高潮区间标记（start/end 为 0–1 比例），与宿主一样贴在已播段下层、上下各探出 2px。
+        Item {
+            id: climaxLayer
+            anchors.left: rail.left
+            anchors.right: rail.right
+            y: rail.y
+            height: rail.height
+            visible: !root.live && root.climaxMarks.length > 0
+            opacity: 0.72
+            Repeater {
+                model: root.climaxMarks
+                delegate: Item {
+                    id: climaxMark
+                    required property var modelData
+                    width: climaxLayer.width
+                    height: climaxLayer.height
+                    Rectangle {
+                        x: Math.max(0, Math.min(climaxMark.width - width, Number(climaxMark.modelData.start) * climaxMark.width - width / 2))
+                        y: -2
+                        width: 2
+                        height: climaxMark.height + 4
+                        radius: 1
+                        color: "#ffffff"
+                    }
+                    Rectangle {
+                        visible: Number(climaxMark.modelData.end) > Number(climaxMark.modelData.start)
+                        x: Math.max(0, Math.min(climaxMark.width - width, Number(climaxMark.modelData.end) * climaxMark.width - width / 2))
+                        y: -2
+                        width: 2
+                        height: climaxMark.height + 4
+                        radius: 1
+                        color: "#ffffff"
+                    }
+                }
+            }
+        }
         Rectangle {
+            id: playedFill
             anchors.left: rail.left
             anchors.verticalCenter: rail.verticalCenter
             width: seek.thumbX + thumb.width / 2
             height: rail.height
             radius: height / 2
+            visible: !root.live && width > 0
             color: seek.hot ? "#ffffff" : "#f2eeee"
+            // 定位/缓冲时轻微呼吸，提示宿主正在处理这次跳转。
+            opacity: root.busy ? 0.62 : 1
+            Behavior on opacity { NumberAnimation { duration: motion.fast } }
             Behavior on color { ColorAnimation { duration: motion.fast } }
         }
         Rectangle {
             id: thumb
+            visible: !root.live
             x: Math.max(-width / 2, Math.min(rail.width - width / 2, rail.width * seek.ratio - width / 2))
             anchors.verticalCenter: rail.verticalCenter
             width: seekMouse.pressed ? 13 : (seekMouse.containsMouse ? 12 : 9)
@@ -289,6 +429,15 @@ Item {
                 opacity: seekMouse.pressed ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: motion.fast } }
             }
+        }
+        Label {
+            id: liveLabel
+            visible: root.live
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 0
+            text: qsTr("● 直播中")
+            color: "#e8384f"
+            font: root.hmFont(12, Theme.mediumWeight)
         }
         Label {
             anchors.left: parent.left
@@ -309,44 +458,57 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.topMargin: 17
-            text: root.time(seek.duration)
+            text: root.live ? qsTr("直播") : root.time(seek.duration)
             color: "#cdc2c6"
             font: root.hmFont(12, Theme.regularWeight)
             opacity: seekMouse.pressed ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
         }
-        // 5.8.4：拖动落点气泡。5.9.3 改成“贴住拇指”：横向不再为时间标签让位，
-        // 只按自身半宽收边 —— 气泡中心等于拇指中心，两端也只收到不越界为止；
-        // 纵向从原来的 20 提到 12，紧贴进度条下沿，不再悬空一截。
+        // 预览气泡：悬停时显示「当前预览时间 / 总时长 + 所在歌词句」，拖动时贴在拇指上方并显示吸附后的落点。
         Rectangle {
-            id: dragBubble
-            readonly property real bubbleW: bubbleText.implicitWidth + 18
-            width: bubbleW
-            height: 22
-            radius: 11
-            color: "#f7ffffff"
-            y: 12
-            x: Math.max(2, Math.min(seek.width - width - 2, seek.thumbX - width / 2))
-            // 5.9.5：原来 visible 与 opacity 同源，淡入还没走完就跟着 visible 一起硬切，
-            // 退场更是直接被 visible 掐掉。现在只由 opacity 驱动、visible 跟着阈值走，两头都是淡的。
-            opacity: seekMouse.pressed ? 1 : 0
+            id: previewBubble
+            readonly property real maxTextWidth: 240
+            readonly property real lyricWidth: previewLyricLabel.visible ? Math.min(previewLyricLabel.implicitWidth, maxTextWidth) : 0
+            width: Math.min(seek.width - 4, Math.max(previewTime.implicitWidth, lyricWidth) + 20)
+            height: previewLyricLabel.visible ? 42 : 24
+            radius: 12
+            color: "#e61b1719"
+            border.width: 1
+            border.color: "#24ffffff"
+            y: -height - 2
+            x: Math.max(2, Math.min(seek.width - width - 2, seek.previewAnchorX - width / 2))
+            opacity: seek.previewVisible ? 1 : 0
             visible: opacity > 0.001
             Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-            // 轻阴影：让胶囊跟玻璃底分开一层，拖动时不会被当成又一根进度条。
             Rectangle {
                 anchors.fill: parent
                 anchors.topMargin: 2
                 anchors.bottomMargin: -2
                 radius: parent.radius
-                color: "#18000000"
+                color: "#26000000"
                 z: -1
             }
-            Label {
-                id: bubbleText
+            Column {
                 anchors.centerIn: parent
-                text: root.time(root.shownPosition)
-                color: "#191418"
-                font: root.hmFont(11, Theme.semiboldWeight)
+                spacing: 1
+                Label {
+                    id: previewTime
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: root.time(seek.previewMs) + " / " + root.time(seek.duration)
+                    color: "#ffffff"
+                    font: root.hmFont(11, Theme.semiboldWeight)
+                }
+                Label {
+                    id: previewLyricLabel
+                    visible: seek.previewLyric.length > 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.min(implicitWidth, 240)
+                    text: seek.previewLyric
+                    color: "#d9ffffff"
+                    font: root.hmFont(11, Theme.regularWeight)
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
+                }
             }
         }
         MouseArea {
@@ -355,15 +517,17 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             height: 32
-            enabled: root.hasTrack
+            enabled: seek.interactive
             hoverEnabled: true
             preventStealing: true
-            cursorShape: Qt.PointingHandCursor
+            cursorShape: seek.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
             function positionAt(mouseX) {
-                const value = Math.max(0, Math.min(1, mouseX / Math.max(1, width))) * seek.duration
-                // 视觉先跟手：立刻把白点和已播段推到位，不做任何动画、不等宿主。
-                root.shownPosition = value
-                root.dragTarget = value
+                const raw = Math.max(0, Math.min(1, mouseX / Math.max(1, width))) * seek.duration
+                // 视觉先跟手：按歌词句首吸附后立刻把白点和已播段推到位，不做动画、不等宿主；
+                // 松手时白点已经落在吸附位置，不会再跳一下。
+                const snapped = root.lyricSnapTarget(raw)
+                root.shownPosition = snapped
+                root.dragTarget = snapped
             }
             onPressed: mouse => positionAt(mouse.x)
             onPositionChanged: mouse => { if (pressed) positionAt(mouse.x) }
@@ -373,7 +537,7 @@ Item {
         // 滚轮微调：悬停在进度条上滚动即可 ±5 秒，不必按住拖动。
         // 拖动过程中不接管滚轮，避免和指针位置打架。
         WheelHandler {
-            enabled: root.hasTrack && !seekMouse.pressed
+            enabled: seek.interactive && !seekMouse.pressed
             onWheel: event => {
                 root.wheelSeek(event.angleDelta.y);
                 event.accepted = true;

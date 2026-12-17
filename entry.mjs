@@ -14,6 +14,10 @@ const skinDefaults = {
   // 5.9.5：这两项设置面板里早就在写，但 defaults 里没声明，校验也不认 ——
   // 首次运行/重置时读回来是 undefined，只能靠各控件自己写 `!== false` 兜默认值。
   lyricGap: 100,
+  // 副行颜色（翻译/罗马音）：宿主 lyrics 域没有副行字段，只能作为皮肤私有设置；
+  // 空色 + 不跟封面 = 沿用宿主默认。
+  lyricSecondaryColor: "",
+  lyricSecondaryUseCover: false,
   wheel: true,
   keyboard: true
 };
@@ -42,6 +46,10 @@ function validateSkin(value) {
     errors.push("lyricScale 必须在 80..150 之间");
   if (value.lyricGap !== undefined && !range(value.lyricGap, 40, 200))
     errors.push("lyricGap 必须在 40..200 之间");
+  if (value.lyricSecondaryColor !== undefined && typeof value.lyricSecondaryColor !== "string")
+    errors.push("lyricSecondaryColor 必须是颜色字符串");
+  if (value.lyricSecondaryUseCover !== undefined && !bool(value.lyricSecondaryUseCover))
+    errors.push("lyricSecondaryUseCover 必须是布尔值");
   return errors.length ? { errors } : true;
 }
 

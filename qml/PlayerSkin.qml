@@ -17,8 +17,25 @@ Item {
     HmInk { id: ink }
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
-    function hmFont(pixelSize, weight) {
-        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    // spacing 可选（像素字距），不传就保持默认字距。
+    function hmFont(pixelSize, weight, spacing) {
+        const face = Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+        if (typeof spacing === "number") face.letterSpacing = spacing
+        return face
+    }
+    // 宿主给的 player.coverUrl 是酷狗 240px 缩略图（形如 .../stdmusic/240/xxx.jpg），
+    // 在播放页被放大到 400+ 逻辑像素（1.25 倍屏约 550 物理像素）就会明显发糊。
+    // 酷狗图床同一路径支持按尺寸档位取图（240/400/480/720/1000/1500 实测都可用），
+    // 把路径里的档位换成 1000 就能拿到同一张封面的高清版；加载失败时回退原始地址。
+    function hmHdCover(url, tier) {
+        const s = String(url || "")
+        if (!s) return ""
+        const size = tier || 1000
+        let out = s.replace(/\/(stdmusic|uploadpic|softhead)\/\d+\//, function (m, kind) {
+            return "/" + kind + "/" + size + "/"
+        })
+        if (out === s && s.indexOf("{size}") >= 0) out = s.replace("{size}", String(size))
+        return out
     }
     required property EchoPluginContext plugin
     required property EchoPluginViewContext page
@@ -37,8 +54,6 @@ Item {
     // 滚轮 / 键盘：华为平板上「滚封面切歌、滚进度条微调、空格与方向键」是肌肉记忆。
     // 两项默认开，但都能在换肤面板里单独关掉；关掉后页面回到纯鼠标点击。
     readonly property bool wheelGestures: values.wheel !== false
-    readonly property bool keyShortcuts: values.keyboard !== false
-
     // 高精度滚轮一格可能只报 1~15 的 delta，也可能是 120；累积过阈值才算一次动作，
     // 否则在触控板上轻轻一划就连跳三首，比不能用还糟。
     property real wheelBurst: 0
@@ -70,6 +85,8 @@ Item {
     readonly property bool advancing: playerReady && (player.playing === true || playerClock.isAdvancing === true)
     readonly property bool hasTrack: playerReady && (player.hasTrack === true || String(player.title || "").length > 0 || String(player.coverUrl || "").length > 0)
     readonly property string cover: playerReady ? String(player.coverUrl || "") : ""
+    // 封面按实际显示像素解码（逻辑尺寸 × 设备像素比 × 1.1 留一点余量），避免小图放大发糊。
+    readonly property int coverDecodeSize: Math.min(1500, Math.max(480, Math.ceil((coverFrame.width > 0 ? coverFrame.width : 420) * (typeof Screen !== "undefined" && Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1) * 1.1 / 32) * 32))
 
     // —— 封面双缓冲（5.9.4）——
     // coverA / coverB 两层叠着，同一时刻只有一层可见；换歌时新图先在隐藏层解码，
@@ -78,7 +95,7 @@ Item {
     property bool coverOnB: false
     property string pendingCover: ""
     function shownCover() { return root.coverOnB ? coverB : coverA }
-    function syncCover(url) {
+    function syncCover(url, fallback) {
         if (!url) {
             root.pendingCover = ""
             coverA.opacity = 0
@@ -90,6 +107,7 @@ Item {
         // 改成"目标层解码完成就切"，判断只看层级与状态。
         const incoming = root.coverOnB ? coverA : coverB
         root.pendingCover = url
+        incoming.coverFallback = fallback || ""
         incoming.source = url
         // 命中缓存时 status 同步就是 Ready，直接切；没命中就等 onStatusChanged
         if (incoming.status === Image.Ready)
@@ -156,17 +174,34 @@ Item {
         "viper_clear": qsTr("蝰蛇超清"), "viper_atmos": qsTr("蝰蛇全景声")
     }[root.quality] ?? "")
     readonly property string qualityTag: root.snapshot.sourceKind === "cloud" ? "CLD" : (root.qualityTags[root.quality] ?? "")
-    readonly property var qualityOptions: [
-        { value: "cloud", label: qsTr("云盘文件"), tag: "CLD" },
-        { value: "standard", label: qsTr("标准"), tag: "SD" },
-        { value: "higher", label: qsTr("高品质"), tag: "HQ" },
-        { value: "flac", label: qsTr("无损"), tag: "SQ" },
-        { value: "hi_res", label: qsTr("Hi-Res"), tag: "HR" },
-        { value: "viper_tape", label: qsTr("蝰蛇母带"), tag: "VPT" },
-        { value: "viper_clear", label: qsTr("蝰蛇超清"), tag: "VPC" },
-        { value: "viper_atmos", label: qsTr("蝰蛇全景声"), tag: "VPA" }
-    ]
+    // 封面音质徽章跟随宿主音质标签的配色（与音质面板里的彩色标签同一套色）。
+    readonly property color qualityAccent: {
+        const list = root.qualityOptions
+        const key = root.qualityTag
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].tag === key) return list[i].color
+        }
+        return "#c3c8d0"
+    }
+    readonly property var qualityOptions: {
+        return [
+            { value: "cloud", label: qsTr("云盘文件"), detail: qsTr("云盘音频"), tag: "CLD", color: "#9aa3b2" },
+            { value: "standard", label: qsTr("标准"), detail: qsTr("标准音质"), tag: "SD", color: "#c3c8d0" },
+            { value: "higher", label: qsTr("高品质"), detail: qsTr("高品质音频"), tag: "HQ", color: "#9d86ff" },
+            { value: "flac", label: qsTr("无损"), detail: qsTr("无损音频"), tag: "SQ", color: "#4ea8ff" },
+            { value: "hi_res", label: qsTr("Hi-Res"), detail: qsTr("超高清音频"), tag: "HR", color: "#e8b34a" },
+            { value: "viper_tape", label: qsTr("蝰蛇母带"), detail: qsTr("需超级VIP"), tag: "VPT", color: "#f06a6a" },
+            { value: "viper_clear", label: qsTr("蝰蛇超清"), detail: qsTr("需超级VIP"), tag: "VPC", color: "#3fc8e8" },
+            { value: "viper_atmos", label: qsTr("蝰蛇全景声"), detail: qsTr("需超级VIP"), tag: "VPA", color: "#a78bfa" }
+        ]
+    }
     property bool qualityOpen: false
+    // —— 播放中的呼吸/漂浮动效（统一受「播放呼吸光晕」开关与减少动态偏好控制）——
+    readonly property bool motionOn: !Theme.store || Theme.store.motionEnabled !== false
+    readonly property bool liveMotion: root.motionOn && root.advancing && root.visible && root.page !== null && root.page.active === true
+    property real breathPhase: 0
+    property real driftPhase: 0
+    property real floatAmount: 0
     // 分享只有一个入口：宿主右侧工具列那颗（点开走 ctx.sharing 处理器 → 插件的分享卡）。
     property bool volumePanelOpen: false
     property bool queuePanelOpen: false
@@ -219,7 +254,11 @@ Item {
     }
     Component.onCompleted: {
         root.captureRoute()
-        root.syncCover(root.cover)
+        // 这里必须直接用 root.cover 现算高清地址：不能再读派生属性（coverHd），
+        // QML 派生绑定的求值时机和 onCoverChanged 不固定，切歌时会拿到上一首的地址，
+        // 结果封面永远慢一首（1.0.616 首版的毛病）。
+        const hd = root.hmHdCover(root.cover, 1000)
+        root.syncCover(hd, hd !== root.cover ? root.cover : "")
         root.loadLyricLookCache()
         root.watchLyricLook()
         root.showShareNotice()
@@ -256,7 +295,8 @@ Item {
     property bool lyricLookLive: false
     function lyricCacheFields(look) {
         const keys = ["textColor", "useCoverColor", "playedColor", "followCoverColor",
-                      "unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor"];
+                      "unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor",
+                      "alignPosition", "hidePassedLines"];
         const out = {};
         for (let i = 0; i < keys.length; ++i) out[keys[i]] = look[keys[i]];
         return out;
@@ -295,6 +335,14 @@ Item {
     }
     readonly property color lyricPlayedColor: root.lookColor("textColor", "useCoverColor", "playedColor", "followCoverColor", "#ffffff")
     readonly property color lyricUnplayedColor: root.lookColor("unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor", "#e6d8d0d5")
+    // 歌词位置（当前行在视口高度上的停靠比例，0~1）与「隐藏已播放」直接读宿主歌词设置，
+    // 和宿主皮肤设置的「歌词位置 / 隐藏已播放」是同一份值（lyrics 域）。
+    readonly property real lyricAlign: (root.lyricLook && typeof root.lyricLook.alignPosition === "number") ? Math.max(0, Math.min(1, root.lyricLook.alignPosition)) : 0.30
+    readonly property bool lyricHidePassed: root.lyricLook && root.lyricLook.hidePassedLines === true
+    // 副行颜色是皮肤私有项（宿主 lyrics 域没有副行字段），存在插件自己的换肤设置里；
+    // 留空表示沿用宿主默认（翻译/罗马音跟宿主取色）。
+    readonly property string lyricSecondaryOverride: typeof root.values.lyricSecondaryColor === "string" ? root.values.lyricSecondaryColor : ""
+    readonly property bool lyricSecondaryFollowCover: root.values.lyricSecondaryUseCover === true
     function watchLyricLook() {
         const apply = function (value) {
             if (!value || typeof value !== "object")
@@ -363,7 +411,11 @@ Item {
         NumberAnimation { target: artistShift; property: "y"; from: 6; to: 0; duration: motion.slow; easing.type: Easing.OutCubic }
     }
     onCoverChanged: {
-        root.syncCover(root.cover)
+        // 这里必须直接用 root.cover 现算高清地址：不能再读派生属性（coverHd），
+        // QML 派生绑定的求值时机和 onCoverChanged 不固定，切歌时会拿到上一首的地址，
+        // 结果封面永远慢一首（1.0.616 首版的毛病）。
+        const hd = root.hmHdCover(root.cover, 1000)
+        root.syncCover(hd, hd !== root.cover ? root.cover : "")
         if (root.visible && root.hasTrack) root.playTrackIntro()
     }
     function cycleSpeed() {
@@ -387,6 +439,29 @@ Item {
         playing: root.advancing && root.visible && root.page !== null && root.page.active === true
     }
 
+    // 呼吸（光晕/光晕圈）、背景慢漂移、封面轻漂浮：各跑各的周期，互不同相，画面才不呆板。
+    SequentialAnimation {
+        id: breathLoop
+        loops: Animation.Infinite
+        running: root.liveMotion && root.pulse
+        NumberAnimation { target: root; property: "breathPhase"; from: 0; to: 1; duration: 2800; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "breathPhase"; from: 1; to: 0; duration: 2800; easing.type: Easing.InOutSine }
+    }
+    SequentialAnimation {
+        id: driftLoop
+        loops: Animation.Infinite
+        running: root.liveMotion && root.ambient && root.pulse
+        NumberAnimation { target: root; property: "driftPhase"; from: 0; to: 1; duration: 9000; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "driftPhase"; from: 1; to: 0; duration: 9000; easing.type: Easing.InOutSine }
+    }
+    SequentialAnimation {
+        id: floatLoop
+        loops: Animation.Infinite
+        running: root.liveMotion && root.pulse
+        NumberAnimation { target: root; property: "floatAmount"; from: 0; to: 1; duration: 3000; easing.type: Easing.InOutSine }
+        NumberAnimation { target: root; property: "floatAmount"; from: 1; to: 0; duration: 3000; easing.type: Easing.InOutSine }
+    }
+
     // 背景：模糊封面 + 深色渐层，平板版几乎不铺任何面板，靠这层氛围托住整页。
     Rectangle {
         anchors.fill: parent
@@ -403,7 +478,14 @@ Item {
         asynchronous: true
         sourceSize.width: 48
         sourceSize.height: 48
-        opacity: 0.24
+        // 播放时背景氛围缓慢推近 + 轻移（Ken Burns），呼吸感来自画面本身而不是只有声音。
+        scale: 1.055 + 0.05 * root.driftPhase
+        transform: Translate {
+            x: (root.driftPhase - 0.5) * root.width * 0.035
+            y: (0.5 - root.driftPhase) * root.height * 0.02
+        }
+        opacity: root.ambient ? (root.liveMotion && root.pulse ? 0.23 + 0.05 * root.breathPhase : 0.24) : 0
+        Behavior on opacity { enabled: !root.liveMotion; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
         // 缩略图是 48px，放大到整页后本身就是柔和的色块；
         // 之前那层全屏 MultiEffect 模糊（blurMax 180）几乎看不出差别，
         // 却要在每次切歌/改窗口尺寸时重跑一遍 1500×975 的高斯模糊，已移除。
@@ -426,8 +508,8 @@ Item {
         y: root.height * -0.34
         width: root.width * 0.72
         height: width
-        opacity: !root.pulse ? 0.04 : (root.spectrumAvailable ? 0.06 + 0.09 * root.spectrumLevel : (root.advancing ? 0.11 : 0.07))
-        scale: 1 + (root.spectrumAvailable ? 0.05 * root.spectrumLevel : (root.pulse && root.advancing ? 0.05 : 0))
+        opacity: !root.pulse ? 0.04 : (root.spectrumAvailable ? 0.06 + 0.09 * root.spectrumLevel : (root.liveMotion ? 0.09 + 0.07 * root.breathPhase : (root.advancing ? 0.11 : 0.07)))
+        scale: 1 + (root.spectrumAvailable ? 0.05 * root.spectrumLevel : (root.liveMotion ? 0.09 * root.breathPhase : (root.pulse && root.advancing ? 0.05 : 0)))
         Image {
             anchors.centerIn: parent
             width: parent.width * 1.31
@@ -436,8 +518,8 @@ Item {
             smooth: true
             fillMode: Image.PreserveAspectFit
         }
-        Behavior on opacity { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
-        Behavior on scale { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.ambient; easing.type: Easing.InOutSine } }
+        Behavior on opacity { enabled: !root.spectrumAvailable && !root.liveMotion; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
+        Behavior on scale { enabled: !root.spectrumAvailable && !root.liveMotion; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
     }
 
     // 左列：封面 → 歌名/收藏 → 歌手 → 进度 + 五键播控，全部按同一竖轴排布。
@@ -486,10 +568,10 @@ Item {
                 height: width
                 opacity: !root.pulse ? 0.02 : (root.spectrumAvailable
                     ? 0.05 + 0.14 * root.spectrumLevel
-                    : (root.advancing ? 0.13 : 0.04))
+                    : (root.liveMotion ? 0.09 + 0.10 * root.breathPhase : (root.advancing ? 0.13 : 0.04)))
                 scale: 1 + (root.spectrumAvailable
                     ? 0.06 * root.spectrumLevel
-                    : (root.pulse && root.advancing ? 0.03 : 0))
+                    : (root.liveMotion ? 0.03 + 0.07 * root.breathPhase : (root.pulse && root.advancing ? 0.03 : 0)))
                 Image {
                     anchors.centerIn: parent
                     width: parent.width * 1.31
@@ -498,15 +580,19 @@ Item {
                     smooth: true
                     fillMode: Image.PreserveAspectFit
                 }
-                Behavior on opacity { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
-                Behavior on scale { enabled: !root.spectrumAvailable; NumberAnimation { duration: motion.ambient; easing.type: Easing.InOutSine } }
+                Behavior on opacity { enabled: !root.spectrumAvailable && !root.liveMotion; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
+                Behavior on scale { enabled: !root.spectrumAvailable && !root.liveMotion; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
             }
             Item {
                 id: coverFrame
+                readonly property bool floatOn: root.liveMotion && root.pulse
+                property real floatAmt: floatOn ? root.floatAmount : 0
                 width: coverStage.width
                 height: width
                 anchors.centerIn: parent
-                anchors.verticalCenterOffset: 8
+                anchors.verticalCenterOffset: 8 - 4 * floatAmt
+                scale: 1 + 0.014 * floatAmt
+                Behavior on floatAmt { enabled: !coverFrame.floatOn; NumberAnimation { duration: motion.pulse; easing.type: Easing.OutCubic } }
                 // 5.9.4：换歌封面改双缓冲交叉淡入。原来单张 Image 直接换 source，
                 // 异步解码期间 Qt 会先把内容清空（status 变 Loading），于是切歌能看到
                 // 封面“闪一下底色 / 闪一下 ♪”再淡入。现在新图先解码到隐藏那一层，
@@ -524,23 +610,43 @@ Item {
                     }
                     Image {
                         id: coverA
+                        property string coverFallback: ""
                         anchors.fill: parent
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         smooth: true
+                        sourceSize.width: root.coverDecodeSize
+                        sourceSize.height: root.coverDecodeSize
                         opacity: 0
                         Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-                        onStatusChanged: if (status === Image.Ready) root.commitCover()
+                        onStatusChanged: {
+                            if (status === Image.Ready) root.commitCover()
+                            else if (status === Image.Error && coverFallback.length > 0) {
+                                const fb = coverFallback
+                                coverFallback = ""
+                                source = fb
+                            }
+                        }
                     }
                     Image {
                         id: coverB
+                        property string coverFallback: ""
                         anchors.fill: parent
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         smooth: true
+                        sourceSize.width: root.coverDecodeSize
+                        sourceSize.height: root.coverDecodeSize
                         opacity: 0
                         Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-                        onStatusChanged: if (status === Image.Ready) root.commitCover()
+                        onStatusChanged: {
+                            if (status === Image.Ready) root.commitCover()
+                            else if (status === Image.Error && coverFallback.length > 0) {
+                                const fb = coverFallback
+                                coverFallback = ""
+                                source = fb
+                            }
+                        }
                     }
                 }
                 Item {
@@ -571,6 +677,7 @@ Item {
                     font: root.hmFont(64, Theme.regularWeight)
                 }
                 Row {
+                    id: badgeRow
                     anchors.left: parent.left
                     anchors.bottom: parent.bottom
                     anchors.leftMargin: 14
@@ -582,12 +689,14 @@ Item {
                         width: qualityText.implicitWidth + 22
                         height: 28
                         radius: 5
-                        color: qualityHover.pressed ? ink.firm : (qualityHover.containsMouse ? ink.wellHot : ink.soft)
+                        color: Qt.tint(qualityHover.pressed && !root.qualityOpen ? "#ef1b1c23" : (qualityHover.containsMouse && !root.qualityOpen ? "#e624252d" : "#dc16171d"), Qt.rgba(root.qualityAccent.r, root.qualityAccent.g, root.qualityAccent.b, qualityHover.containsMouse && !root.qualityOpen ? 0.36 : 0.28))
                         border.width: 1
-                        border.color: "#5cffffff"
+                        border.color: Qt.rgba(root.qualityAccent.r, root.qualityAccent.g, root.qualityAccent.b, qualityHover.containsMouse && !root.qualityOpen ? 0.9 : 0.62)
+                        Behavior on color { ColorAnimation { duration: motion.fast } }
+                        Behavior on border.color { ColorAnimation { duration: motion.fast } }
                         property string text: root.qualityTag
                         Accessible.name: qsTr("音质")
-                        Label { id: qualityText; anchors.centerIn: parent; text: parent.text; color: "#f7f3f4"; font: root.hmFont(13, Theme.boldWeight, 0.6) }
+                        Label { id: qualityText; anchors.centerIn: parent; text: parent.text; color: Qt.lighter(root.qualityAccent, 1.14); font: root.hmFont(13, Theme.boldWeight, 0.6); Behavior on color { ColorAnimation { duration: motion.fast } } }
                         MouseArea {
                             id: qualityHover
                             anchors.fill: parent
@@ -597,8 +706,8 @@ Item {
                         }
                         EchoToolTip {
                             parent: qualityBadge
-                            requestedVisible: qualityHover.containsMouse
-                            text: qsTr("音质")
+                            requestedVisible: qualityHover.containsMouse && !root.qualityOpen
+                            text: root.qualityLabel.length > 0 ? root.qualityLabel : qsTr("音质")
                         }
                     }
                     Rectangle {
@@ -606,10 +715,10 @@ Item {
                         width: atmosText.implicitWidth + 22
                         height: 28
                         radius: 5
-                        color: ink.soft
+                        color: Qt.tint("#dc16171d", Qt.rgba(root.qualityAccent.r, root.qualityAccent.g, root.qualityAccent.b, 0.28))
                         border.width: 1
-                        border.color: "#5cffffff"
-                        Label { id: atmosText; anchors.centerIn: parent; text: qsTr("空间音频"); color: "#f4eff1"; font: root.hmFont(12, Theme.mediumWeight) }
+                        border.color: Qt.rgba(root.qualityAccent.r, root.qualityAccent.g, root.qualityAccent.b, 0.62)
+                        Label { id: atmosText; anchors.centerIn: parent; text: qsTr("空间音频"); color: Qt.lighter(root.qualityAccent, 1.14); font: root.hmFont(12, Theme.mediumWeight) }
                     }
                 }
             }
@@ -892,6 +1001,10 @@ Item {
             lineGap: typeof root.values.lyricGap === "number" ? root.values.lyricGap : 100
             playedColor: root.lyricPlayedColor
             unplayedColor: root.lyricUnplayedColor
+            alignPosition: root.lyricAlign
+            hidePassedLines: root.lyricHidePassed
+            secondaryOverride: root.lyricSecondaryOverride
+            secondaryOverrideFollowCover: root.lyricSecondaryFollowCover
             sharedPosition: root.clockSampleValid ? root.clockSample : -1
         }
     }
@@ -908,9 +1021,12 @@ Item {
             if (event.modifiers !== Qt.NoModifier) return;
             if (event.key === Qt.Key_Escape) {
                 const panelOpen = root.volumePanelOpen || root.queuePanelOpen || root.qualityOpen;
-                if (panelOpen) root.closePanels();
-                else root.closePlayback();
-                if (root.qualityOpen) root.qualityOpen = false;
+                if (panelOpen) {
+                    root.closePanels();
+                    root.qualityOpen = false;
+                } else {
+                    root.closePlayback();
+                }
                 event.accepted = true;
                 return;
             }
@@ -1007,62 +1123,142 @@ Item {
 
     Item {
         id: qualityPopup
-        visible: root.qualityOpen
+        visible: root.qualityOpen || qualityPopup.opacity > 0.01
+        enabled: root.qualityOpen
         z: 31
-        width: 208
-        height: qualityColumn.implicitHeight + 18
-        x: Math.max(8, Math.min(root.width - width, qualityBadge.mapToItem(root, qualityBadge.width / 2, 0).x - width / 2))
-        y: {
-            const p = qualityBadge.mapToItem(root, 0, 0);
-            const above = p.y - height - 10;
-            return above > 8 ? above : p.y + qualityBadge.height + 10;
+        width: 228
+        height: qualityColumn.implicitHeight + 16
+        // mapToItem 本身不会触发绑定重算，这里显式声明几何依赖，弹层才能跟着封面浮动实时对齐。
+        readonly property var badgeAnchor: {
+            void qualityBadge.width; void qualityBadge.height
+            void badgeRow.x; void badgeRow.y
+            void coverFrame.x; void coverFrame.y; void coverFrame.floatAmt
+            void coverStage.x; void coverStage.y; void coverStage.width; void coverStage.height
+            return qualityBadge.mapToItem(root, qualityBadge.width / 2, 0)
+        }
+        readonly property bool openedAbove: badgeAnchor.y >= root.height - (badgeAnchor.y + qualityBadge.height)
+        x: Math.max(8, Math.min(root.width - width - 8, badgeAnchor.x - width / 2))
+        y: openedAbove ? Math.max(8, Math.min(root.height - height - 8, badgeAnchor.y - height - 10))
+                       : Math.max(8, Math.min(root.height - height - 8, badgeAnchor.y + qualityBadge.height + 10))
+        opacity: root.qualityOpen ? 1 : 0
+        scale: root.qualityOpen ? 1 : 0.94
+        transformOrigin: openedAbove ? Item.Bottom : Item.Top
+        Behavior on opacity { NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+        // 软阴影单独一层，面板本体用实底，避免把内容"透"出来
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: 19
+            color: "#99000000"
+            layer.enabled: true
+            layer.effect: MultiEffect { blurEnabled: true; blur: 1.0; blurMax: 26 }
         }
         Rectangle {
             anchors.fill: parent
-            radius: 20
-            color: Qt.rgba(0.06, 0.045, 0.055, 0.93)
+            radius: 16
+            color: "#f31d1b21"
             border.width: 1
-            border.color: "#2effffff"
-            layer.enabled: true
-            layer.effect: MultiEffect { blurEnabled: true; blur: 0.3; blurMax: 18 }
+            border.color: "#2bffffff"
         }
         ColumnLayout {
             id: qualityColumn
             anchors.fill: parent
-            anchors.margins: 9
-            spacing: 2
+            anchors.leftMargin: 6
+            anchors.rightMargin: 6
+            anchors.topMargin: 8
+            anchors.bottomMargin: 8
+            spacing: 1
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                Layout.bottomMargin: 2
+                spacing: 1
+                Label {
+                    text: qsTr("音质选择")
+                    color: "#f5f1f2"
+                    font: root.hmFont(13, Theme.boldWeight)
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: root.snapshot.loading ? qsTr("正在切换音质…") : (root.snapshot.sourceNotice || qsTr("播放音质"))
+                    color: "#a6a0a6"
+                    elide: Text.ElideRight
+                    font: root.hmFont(11, Theme.regularWeight)
+                }
+            }
             Repeater {
                 model: root.qualityOptions
                 delegate: Rectangle {
+                    id: qualityRow
                     required property var modelData
                     readonly property bool selected: root.quality === modelData.value || (root.snapshot.sourceKind === "cloud" && modelData.value === "cloud")
-                    width: qualityPopup.width - 18
-                    height: 36
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 40
                     radius: 10
-                    color: rowHover.containsMouse ? ink.soft : (selected ? ink.rowOn : "transparent")
+                    color: rowHover.pressed ? "#26ffffff" : (rowHover.containsMouse ? "#14ffffff" : (selected ? "#1dffffff" : "transparent"))
+                    scale: rowHover.pressed ? 0.985 : 1
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                    Behavior on scale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 12
+                        anchors.leftMargin: 10
                         anchors.rightMargin: 10
                         spacing: 8
-                        Label {
-                            Layout.preferredWidth: 38
-                            text: modelData.tag
-                            color: "#f04438"
-                            font: root.hmFont(11, Theme.semiboldWeight)
-                        }
-                        Label {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: modelData.label
-                            color: selected ? "#f7c7c4" : "#f2ecef"
-                            elide: Text.ElideRight
-                            font: root.hmFont(12, selected ? Theme.semiboldWeight : Theme.regularWeight)
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 0
+                            Label {
+                                Layout.fillWidth: true
+                                text: qualityRow.modelData.label
+                                color: qualityRow.selected ? "#ff6259" : "#f2ecf0"
+                                elide: Text.ElideRight
+                                font: root.hmFont(14, qualityRow.selected ? Theme.semiboldWeight : Theme.regularWeight)
+                                Behavior on color { ColorAnimation { duration: motion.fast } }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qualityRow.modelData.detail || " "
+                                color: "#9d979e"
+                                elide: Text.ElideRight
+                                font: root.hmFont(11, Theme.regularWeight)
+                            }
                         }
-                        Label {
-                            visible: selected
-                            text: "✓"
-                            color: "#f04438"
-                            font: root.hmFont(12, Theme.boldWeight)
+                        Rectangle {
+                            id: qualityTagPill
+                            property color accent: qualityRow.modelData.color || "#ff6259"
+                            Layout.fillWidth: false
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: qualityTagText.implicitWidth + 14
+                            implicitHeight: 20
+                            radius: 5
+                            color: Qt.rgba(accent.r, accent.g, accent.b, 0.14)
+                            border.width: 1
+                            border.color: Qt.rgba(accent.r, accent.g, accent.b, 0.55)
+                            Label {
+                                id: qualityTagText
+                                anchors.centerIn: parent
+                                text: qualityRow.modelData.tag || ""
+                                color: qualityTagPill.accent
+                                font: root.hmFont(10, Theme.boldWeight, 0.4)
+                            }
+                        }
+                        Item {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            Layout.alignment: Qt.AlignVCenter
+                            opacity: qualityRow.selected ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                            EchoIcon {
+                                anchors.centerIn: parent
+                                width: 14
+                                height: 14
+                                name: "check"
+                                color: "#ff6259"
+                            }
                         }
                     }
                     MouseArea {
@@ -1070,13 +1266,12 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.applyQuality(modelData.value)
+                        onClicked: root.applyQuality(qualityRow.modelData.value)
                     }
                 }
             }
         }
     }
-
     Item {
         id: panelLayer
         anchors.fill: parent
@@ -1119,12 +1314,13 @@ Item {
         Loader {
             id: queueLoader
             active: root.queuePanelOpen
-            anchors.left: parent.left
-            anchors.leftMargin: 44
+            anchors.right: parent.right
+            // 给宿主右侧工具列留出空间，面板不压在工具列图标下面。
+            anchors.rightMargin: 64
             anchors.top: parent.top
             anchors.topMargin: 96
-            width: Math.min(430, root.width * 0.40)
-            height: Math.min(400, root.height - 300)
+            width: Math.min(440, root.width * 0.42)
+            height: Math.max(320, Math.min(560, root.height - 200))
             sourceComponent: Component {
                 QueuePanel {
                     player: root.player

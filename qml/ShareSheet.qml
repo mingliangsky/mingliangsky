@@ -31,6 +31,18 @@ Item {
         return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
     }
 
+    // 宿主 coverUrl 是酷狗 240px 缩略图；分享卡封面 304 逻辑像素（导出图更大），
+    // 换成同路径的 1000px 档位，加载失败再回退原始地址。
+    function hmHdCover(url, tier) {
+        const s = String(url || "")
+        if (!s) return ""
+        const size = tier || 1000
+        let out = s.replace(/\/(stdmusic|uploadpic|softhead)\/\d+\//, function (m, kind) {
+            return "/" + kind + "/" + size + "/"
+        })
+        if (out === s && s.indexOf("{size}") >= 0) out = s.replace("{size}", String(size))
+        return out
+    }
     function field(key) {
         const value = root.payload ? root.payload[key] : ""
         return typeof value === "string" ? value : ""
@@ -58,12 +70,13 @@ Item {
         const s = p && p.snapshot ? p.snapshot : null
         return s && s.track && s.track.hash ? String(s.track.hash) : ""
     }
-    readonly property var coverSource: {
+    readonly property string coverRaw: {
         const c = root.field("cover")
-        if (c.length > 0) return c
+        if (c.length > 0) return String(c)
         const p = root.livePlayer
-        return p && p.coverUrl ? p.coverUrl : ""
+        return p && p.coverUrl ? String(p.coverUrl) : ""
     }
+    readonly property string coverSource: root.hmHdCover(root.coverRaw, 1000)
 
     signal closed
 
@@ -298,7 +311,16 @@ Item {
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 smooth: true
+                sourceSize.width: 768
+                sourceSize.height: 768
                 visible: status === Image.Ready
+                onStatusChanged: {
+                    if (status === Image.Error && root.coverRaw.length > 0 && String(source) !== root.coverRaw) {
+                        const fb = root.coverRaw
+                        source = ""
+                        source = fb
+                    }
+                }
                 layer.enabled: visible
                 layer.effect: MultiEffect {
                     maskEnabled: true

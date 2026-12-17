@@ -21,8 +21,35 @@ Item {
     property font baseFont: Theme.store.lyricBaseFont
     property color playedColor: Theme.text
     property color unplayedColor: Theme.secondaryText
-    property color secondaryColor: page.player.lyricsInfo.secondaryFollowCoverColor ? Theme.store.lyricAccent(page.player.snapshot.coverColor) : page.player.lyricsInfo.secondaryColor || unplayedColor
+    property color secondaryColor: {
+        if (root.secondaryOverrideFollowCover) {
+            try {
+                const coverSnap = root.player && root.player.snapshot ? root.player.snapshot : ({})
+                return Theme.store.lyricAccent(coverSnap.coverColor || "transparent")
+            } catch (error) {
+                return root.unplayedColor
+            }
+        }
+        if (root.secondaryOverride && root.secondaryOverride.length > 0)
+            return root.secondaryOverride
+        const info = root.playerReady && root.player.lyricsInfo ? root.player.lyricsInfo : ({})
+        if (info.secondaryFollowCoverColor) {
+            try {
+                const snap = root.player && root.player.snapshot ? root.player.snapshot : ({})
+                return Theme.store.lyricAccent(snap.coverColor || "transparent")
+            } catch (error) {
+                return root.unplayedColor
+            }
+        }
+        return info.secondaryColor || root.unplayedColor
+    }
     property bool alignLeft: false
+    // 歌词位置（当前行停靠在视口高度的比例，0~1）与「隐藏已播放」：跟宿主歌词设置同源。
+    property real alignPosition: 0.30
+    property bool hidePassedLines: false
+    // 副行颜色皮肤覆盖（插件自己的换肤设置）：优先于宿主取色；空串表示沿用宿主。
+    property string secondaryOverride: ""
+    property bool secondaryOverrideFollowCover: false
     // 行距百分比：100 为基准（字号 × 0.35 的间隙），设置面板里可调 40%~200%。
     // 基准间隙从 0.7 字压到 0.35 字 —— 原来一行到下一行空得太开，整块歌词是散的。
     property real lineGap: 100
@@ -59,6 +86,117 @@ Item {
     // 歌词换一次就滚一次当前行。
     property int lyricRevision: 0
 
+    // —— 间奏三点指示（沿用宿主 LyricInterlude + InterludeDots，间奏区间由插件可读的歌词行自行计算）——
+    // 宿主 LyricTimeline.model 只接受原生 LyricModel，插件侧拿不到；这里按同样的口径
+    // 遍历可见行（跳过 filtered），取上一句结束到下一句开始的长间隔交给宿主 LyricInterlude 驱动三点。
+    readonly property bool lyricsLive: root.live && root.playerReady
+    property var lyricRowsModel: root.playerReady && root.player ? root.player.lyrics : null
+    property var interludeGaps: []
+    property bool interludeWaiting: false
+    property real gapStartMs: -1
+    property real gapEndMs: -1
+    property bool interludeIntro: false
+    property int interludeRowIndex: -1
+    property real interludeRowHeight: Math.max(root.baseFont.pixelSize * .5, Math.min(root.height * .01, root.baseFont.pixelSize * 3)) + root.baseFont.pixelSize * 1.6
+    LyricInterlude {
+        id: interludeAnimation
+        timeMs: root.interludeWaiting && root.lyricsLive ? root.renderTime : 0
+    }
+    readonly property bool interludeActive: root.interludeWaiting && interludeAnimation.available
+    function syncInterlude(restart) {
+        interludeAnimation.configure(root.interludeWaiting ? root.gapStartMs : -1,
+                                     root.interludeWaiting ? root.gapEndMs : -1,
+                                     root.renderTime, root.interludeIntro, restart)
+    }
+    property bool interludeResetPending: false
+    Timer {
+        id: interludeDefer
+        interval: 0
+        onTriggered: {
+            const restart = root.interludeResetPending
+            root.interludeResetPending = false
+            root.syncInterlude(restart)
+        }
+    }
+    function scheduleInterlude(restart) {
+        if (restart)
+            root.interludeResetPending = true
+        interludeDefer.restart()
+    }
+    function refreshInterludeGaps() {
+        const gaps = []
+        const m = root.playerReady && root.player ? root.player.lyrics : null
+        if (m && typeof m.row === "function" && m.count > 0) {
+            const rows = []
+            for (let i = 0; i < m.count; ++i) {
+                const r = m.row(i)
+                if (!r || r.filtered)
+                    continue
+                const text = r.lineText !== undefined && r.lineText !== null ? String(r.lineText) : ""
+                if (text.length === 0)
+                    continue
+                const start = Number(r.startMs)
+                if (!isFinite(start) || start < 0)
+                    continue
+                let dur = Number(r.durationMs)
+                if (!isFinite(dur) || dur < 0)
+                    dur = 0
+                rows.push({ index: i, start: start, end: start + dur })
+            }
+            for (let k = 0; k < rows.length; ++k) {
+                const cur = rows[k]
+                const nxt = k + 1 < rows.length ? rows[k + 1] : null
+                if (k === 0 && cur.start > 0)
+                    gaps.push({ anchor: -1, next: cur.index, start: 0, end: cur.start })
+                if (nxt && nxt.start > cur.end)
+                    gaps.push({ anchor: cur.index, next: nxt.index, start: cur.end, end: nxt.start })
+            }
+        }
+        root.interludeGaps = gaps
+        root.updateInterlude(root.renderTime)
+    }
+    function updateInterlude(now) {
+        const gaps = root.interludeGaps
+        let g = null
+        for (let i = 0; i < gaps.length; ++i) {
+            if (now >= gaps[i].start && now < gaps[i].end) {
+                g = gaps[i]
+                break
+            }
+        }
+        if (!g) {
+            if (root.interludeWaiting)
+                root.interludeWaiting = false
+            return
+        }
+        // 同一段间奏里不重复改属性，避免每帧触发 configure。
+        if (!root.interludeWaiting || root.gapStartMs !== g.start || root.gapEndMs !== g.end || root.interludeRowIndex !== g.next) {
+            root.gapStartMs = g.start
+            root.gapEndMs = g.end
+            root.interludeIntro = g.anchor < 0
+            root.interludeRowIndex = g.next
+            root.interludeWaiting = true
+        }
+    }
+    onGapStartMsChanged: root.scheduleInterlude(false)
+    onGapEndMsChanged: root.scheduleInterlude(false)
+    onInterludeWaitingChanged: root.scheduleInterlude(false)
+    onLyricsLiveChanged: if (root.lyricsLive) root.refreshInterludeGaps()
+    onLyricRowsModelChanged: root.refreshInterludeGaps()
+    onRenderTimeChanged: if (root.lyricsLive) root.updateInterlude(root.renderTime)
+    Component.onCompleted: {
+        root.refreshInterludeGaps()
+        root.scheduleInterlude(true)
+    }
+    Connections {
+        target: root.lyricRowsModel
+        function onChanged() { root.refreshInterludeGaps() }
+        function onRowsInserted() { root.refreshInterludeGaps() }
+        function onRowsRemoved() { root.refreshInterludeGaps() }
+        function onModelReset() { root.refreshInterludeGaps() }
+        function onDataChanged() { root.refreshInterludeGaps() }
+    }
+
     Connections {
         target: root.player
         function onClockChanged() {
@@ -67,6 +205,8 @@ Item {
         }
         function onLyricChanged() {
             root.lyricRevision += 1;
+            root.refreshInterludeGaps();
+            root.scheduleInterlude(true);
             if (root.live && root.followCurrent && !lines.dragging && !lines.flicking)
                 root.scrollToCurrent();
         }
@@ -88,7 +228,7 @@ Item {
             lines.contentY = 0
             return
         }
-        const anchor = lines.height * 0.30
+        const anchor = lines.height * Math.max(0, Math.min(1, root.alignPosition))
         const maxY = Math.max(0, lines.contentHeight - lines.height)
         const item = lines.itemAtIndex(index)
         let target
@@ -110,6 +250,8 @@ Item {
     // 窗口尺寸变了（含全屏切换、双栏/单栏切换），视口高度跟着变，锚点要重算一次，
     // 不然当前行会停在按旧高度算出来的位置上。
     onHeightChanged: if (live && playerReady && followCurrent && !lines.dragging && !lines.flicking) Qt.callLater(root.scrollToCurrent)
+    onAlignPositionChanged: if (playerReady) { root.scrollRetry = 0; Qt.callLater(root.scrollToCurrent) }
+    onHidePassedLinesChanged: if (playerReady) { root.scrollRetry = 0; Qt.callLater(root.scrollToCurrent) }
 
     onLiveChanged: {
         if (live && playerReady) {
@@ -159,8 +301,10 @@ Item {
         model: root.live && root.playerReady ? root.player.lyrics : null
         // 行距跟着字号走：字号调大时行距同比放宽，调小也不会挤成一坨；
         // 再乘上设置里的行距百分比，用户自己决定"疏"还是"紧"。行高本身已经等于文字高度（没有多余留白），
-        // 所以这里量的就是真实的“行与行之间的距离”，下限给 2px，压到底也不会粘在一起。
-        spacing: Math.round(Math.max(1, root.baseFont.pixelSize * 0.35 * (root.lineGap / 100)))
+        // 所以这里量的就是真实的“行与行之间的距离”，下限给 1px，压到底也不会粘在一起。
+        // 行距以 100% 为基准（0.35 字），往上更陡：200% 约 1.45 字、40% 几乎贴在一起，
+    // 让滑块从紧到松的变化肉眼明显；同时按字号缩放，字号调大行距一起变大。
+    spacing: Math.round(Math.max(0.02, 0.35 + (root.lineGap - 100) * 0.011) * root.baseFont.pixelSize)
         onMovementStarted: if (dragging) root.followCurrent = false
         onFlickingChanged: if (!flicking && root.followCurrent && root.playerReady)
             root.scrollToCurrent()
@@ -208,14 +352,18 @@ Item {
                 return Math.max(0, nativeLine.implicitHeight - 2 * nativeLine.paintPadding)
             }
             readonly property real mainHeight: textH
-            visible: !line.filtered
+            readonly property bool passedHidden: root.hidePassedLines && root.playerReady && root.player.lyricsInfo.currentIndex > line.index
+            // 间奏里，三点指示挂在「下一句歌词」这行的顶部，作为它的 header。
+            readonly property bool showInterlude: root.interludeActive && !line.filtered && !line.passedHidden && line.index === root.interludeRowIndex
+            readonly property real interludeHeight: showInterlude ? root.interludeRowHeight : 0
+            visible: !line.filtered && !line.passedHidden
             // 宿目标成非歌词的行（词：/曲：/制作名单）仍然塌掉；「男：」「女：」「合：」这类
             // 对唱标签不再是隐藏行，按普通歌词行占一行、跟歌词一起滚。
-            height: line.filtered
+            height: (line.filtered || line.passedHidden)
                 ? 0
                 : ((lineText.length === 0 && secondaryText.length === 0)
-                    ? 0
-                    : Math.round(mainHeight) + 4 + (secondary.visible ? Math.round(secondary.implicitHeight) + 5 : 0))
+                    ? line.interludeHeight
+                    : line.interludeHeight + Math.round(mainHeight) + 4 + (secondary.visible ? Math.round(secondary.implicitHeight) + 5 : 0))
             // 性能：视口渐隐（edgeFade）在滚动时是逐帧变化的，所以它只做纯乘法、不带动画；
             // 真正需要过渡的“当前行/非当前行”明暗放到内层 lineBody 上，只在换行时触发一次。
             opacity: line.edgeFade
@@ -233,10 +381,26 @@ Item {
             readonly property font currentFont: root.hmFont(currentPx, Theme.semiboldWeight)
 
 
+            // 间奏三点：直接复用宿主播放页的 InterludeDots，点的大小、间距、明暗节奏与宿主完全一致。
+            InterludeDots {
+                id: interludeDots
+                visible: line.showInterlude
+                x: root.alignLeft ? 0 : Math.round((parent.width - interludeDots.width) / 2)
+                y: root.baseFont.pixelSize * 0.4
+                width: implicitWidth
+                height: implicitHeight
+                fontSize: root.baseFont.pixelSize
+                pageHeight: root.height
+                animation: interludeAnimation
+                color: root.playedColor
+                motionEnabled: Theme.store.motionEnabled
+            }
+
             Item {
                 id: lineBody
+                y: line.interludeHeight
                 width: parent.width
-                height: parent.height
+                height: parent.height - line.interludeHeight
                 opacity: line.isCurrent ? 1.0 : Math.max(0.68, 1.0 - Math.abs(line.index - (root.lyricsInfo.currentIndex || 0)) * 0.07)
                 Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
 
