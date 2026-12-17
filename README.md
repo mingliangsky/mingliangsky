@@ -1,7 +1,5 @@
 # 华为音乐 · 独立统一主题
 
-作者：mingliangsky
-
 ## 安装
 
 1. 双击 `huawei-music-theme-1.0.607.echomod`，或在插件管理页右上「+」选择安装包。
