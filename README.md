@@ -1,7 +1,5 @@
 # 华为音乐 · 独立统一主题
 
-这是面向 EchoMusicNext 的独立原生插件，不包含概念版、苹果版或其他第三方皮肤的代码、配色系统与组件。
-
 作者：mingliangsky
 
 ## 安装
@@ -50,6 +48,4 @@ CHANGELOG.md               逐版本记录
 ```
 
 MIT License.
-
-
 
