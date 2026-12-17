@@ -30,6 +30,11 @@ Item {
         if (root.closing)
             return
         root.closing = true
+        // 宿主关闭了动效偏好时直接收掉，不再硬播 120ms 退场。
+        if (Theme.store && Theme.store.motionEnabled === false) {
+            root.closed()
+            return
+        }
         outro.restart()
     }
     Component.onCompleted: if (Theme.store.motionEnabled) intro.restart()
@@ -55,32 +60,79 @@ Item {
     readonly property bool playerReady: player !== null && typeof player === "object"
     readonly property real volumeValue: playerReady && typeof player.volume === "number" && isFinite(player.volume)
         ? Math.max(0, Math.min(100, player.volume)) : 40
-    // 拖动中优先用本地值，松手后交回宿主值。
+    // 拖动中优先用本地值，松手/点档/滚轮后也先保持本地乐观值，等宿主回报再交回，
+    // 避免宿主回声慢时白点被拽回去又跳出来。
     property real dragValue: 0
     property bool dragging: false
-    readonly property real shownVolume: root.dragging ? root.dragValue : root.volumeValue
+    property real optimisticVolume: -1
+    property double lastSendAt: 0
+    readonly property real shownVolume: root.dragging ? root.dragValue
+        : (root.optimisticVolume >= 0 ? root.optimisticVolume : root.volumeValue)
     readonly property real ratio: Math.max(0, Math.min(1, root.shownVolume / 100))
 
     width: 300
     height: 132
 
+    // 宿主回声追上本地乐观值后立即交还控制权；超时没追上则回落到宿主真实值，避免假装成功。
+    onVolumeValueChanged: {
+        if (!root.dragging && root.optimisticVolume >= 0
+                && Math.abs(root.volumeValue - root.optimisticVolume) <= 1) {
+            optimisticTimer.stop()
+            root.optimisticVolume = -1
+        }
+    }
+    Timer {
+        id: optimisticTimer
+        interval: 700
+        repeat: false
+        onTriggered: if (!root.dragging) root.optimisticVolume = -1
+    }
+    // 拖动时每帧都改本地白点位置，但只按 50ms 节流把音量送给宿主，避免 setVolume 太密拖慢界面。
+    Timer {
+        id: sendTimer
+        interval: 50
+        repeat: false
+        onTriggered: if (root.dragging) root.applyVolume(root.dragValue)
+    }
+
     function applyVolume(value) {
+        const v = Math.round(Math.max(0, Math.min(100, value)))
+        root.lastSendAt = Date.now()
         if (!root.playerReady || typeof root.player.setVolume !== "function") return;
-        try { root.player.setVolume(Math.max(0, Math.min(100, Math.round(value)))); }
+        try { root.player.setVolume(v); }
         catch (error) { console.warn("[huawei-music] 音量调节暂不可用：", error && error.message ? error.message : error); }
+    }
+    function queueVolume(value, force) {
+        const v = Math.max(0, Math.min(100, value))
+        root.optimisticVolume = v
+        if (!root.dragging) optimisticTimer.restart()
+        const now = Date.now()
+        if (force || now - root.lastSendAt >= 50) {
+            sendTimer.stop()
+            root.applyVolume(v)
+        } else if (!sendTimer.running) {
+            sendTimer.restart()
+        }
     }
     function begin(v) {
         root.dragging = true
         root.dragValue = v
-        root.applyVolume(v)
+        optimisticTimer.stop()
+        sendTimer.stop()
+        root.queueVolume(v, true)
     }
     function move(v) {
         root.dragValue = v
-        root.applyVolume(v)
+        root.queueVolume(v, false)
     }
     function end() {
+        if (!root.dragging) return
+        const v = root.dragValue
+        sendTimer.stop()
         root.dragging = false
-        root.applyVolume(root.dragValue)
+        root.optimisticVolume = v
+        optimisticTimer.restart()
+        root.applyVolume(v)
     }
 
     Rectangle {
@@ -95,6 +147,12 @@ Item {
         anchors.fill: parent
         strength: root.glass ? 0.18 : 0
         radius: 20
+    }
+    // 面板空白区自己吃掉点击，避免点到标题/留白时穿透到后面的「点遮罩关闭」层。
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        hoverEnabled: true
     }
 
     Label {
@@ -189,7 +247,8 @@ Item {
         Rectangle {
             anchors.left: volRail.left
             anchors.verticalCenter: parent.verticalCenter
-            width: track.knobX + knob.width / 2
+            // 用已钳制后的圆点位置算已播段，100% 时不会溢出轨道半个圆点。
+            width: Math.max(0, Math.min(track.width, knob.x + knob.width))
             height: volRail.height
             radius: height / 2
             color: track.hot ? "#ffffff" : "#f2eeee"
@@ -229,7 +288,7 @@ Item {
             onPositionChanged: mouse => { if (pressed) root.move(valueAt(mouse.x)) }
             onReleased: root.end()
             onCanceled: root.end()
-            onWheel: wheel => root.applyVolume(root.shownVolume + (wheel.angleDelta.y > 0 ? 5 : -5))
+            onWheel: wheel => root.queueVolume(root.shownVolume + (wheel.angleDelta.y > 0 ? 5 : -5), true)
         }
     }
 
@@ -263,7 +322,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.applyVolume(modelData)
+                    onClicked: root.queueVolume(modelData, true)
                 }
             }
         }

@@ -16,8 +16,14 @@ Item {
 
     property var payload: ({})
     property bool busy: false
-    property bool writeStarted: false
     property bool exporting: false
+    property int encodeAttempt: 0
+    property var activeLease: null
+    property var activeLeaseHandler: null
+    // 1.1.0：分享卡模板标准卡 / 歌词卡（截取当前歌词句，无歌词时回退歌名）。
+    property string cardTemplate: "standard"
+    property string lyricText: ""
+    property string lyricTranslation: ""
 
     readonly property bool dark: root.plugin && root.plugin.dark === true
     readonly property var livePlayer: root.plugin ? root.plugin.player : null
@@ -172,6 +178,8 @@ Item {
                 root.closeSelf()
             } else if (st >= 3) {
                 settled = true
+                try { if (op.changed) op.changed.disconnect(done) } catch (error) {}
+                try { if (op.completed) op.completed.disconnect(done) } catch (error) {}
                 try { root.toastWarn(op.errorMessage ? String(op.errorMessage) : qsTr("分享链接复制失败")) } catch (error) {}
             }
         }
@@ -182,31 +190,64 @@ Item {
 
     // 先把卡片渲染成 2× PNG，再交给剪贴板；拿到租约才算成功，失败退回复制文字。
     // 导出时先切到「纯净卡面」（藏掉三个动作钮），等一帧重绘完再截。
+    function resetImageBusy() {
+        root.exporting = false
+        root.busy = false
+    }
+    function releaseLease() {
+        const lease = root.activeLease
+        const handler = root.activeLeaseHandler
+        root.activeLease = null
+        root.activeLeaseHandler = null
+        if (lease && handler) {
+            try { if (lease.changed) lease.changed.disconnect(handler) } catch (error) {}
+        }
+        if (lease) {
+            try { if (typeof lease.dispose === "function") lease.dispose() } catch (error) {}
+        }
+    }
+    function abortImage(message) {
+        // 递增轮次让还在路上的编码/写入回调全部失效，再释放租约并恢复卡面。
+        root.encodeAttempt += 1
+        root.releaseLease()
+        root.resetImageBusy()
+        if (message) root.toastWarn(message)
+    }
     function copyImage() {
         if (root.busy) return
         if (!capture || typeof capture.encode !== "function") { root.copyText(); return }
         root.busy = true
         root.exporting = true
+        root.encodeAttempt += 1
         encodeDelay.restart()
     }
 
     function encodeCard() {
+        const attempt = root.encodeAttempt
         let lease = null
         try {
             lease = capture.encode(card, Math.round(card.width * 2), Math.round(card.height * 2), "png", 94)
         } catch (error) { lease = null }
-        if (!lease) { root.finishImage(); root.copyText(); return }
+        if (!lease) {
+            // 截不到图时只恢复卡面，再走复制文字；不能先关窗，否则剪贴板操作会跟着弹窗被取消。
+            root.resetImageBusy()
+            root.copyText()
+            return
+        }
+        root.activeLease = lease
         let settled = false
         const settle = function () {
-            if (settled) return
+            if (settled || attempt !== root.encodeAttempt) return
             const status = String(lease.status || "").toLowerCase()
             if (lease.ready === true) {
                 settled = true
+                try { if (lease.changed) lease.changed.disconnect(settle) } catch (error) {}
+                root.activeLeaseHandler = null
                 let op = null
                 try { op = root.plugin && root.plugin.clipboard ? root.plugin.clipboard.writeImageCapture(lease) : null } catch (error) { op = null }
                 let imageSettled = false
                 const done = function () {
-                    if (imageSettled) return
+                    if (imageSettled || attempt !== root.encodeAttempt) return
                     let st = -1
                     try { st = Number(op.state) } catch (error) { return }
                     if (st < 2) return
@@ -217,7 +258,8 @@ Item {
                         if (st === 2) root.toastOk(qsTr("分享卡已复制到剪贴板"))
                         else root.toastWarn(op.errorMessage ? String(op.errorMessage) : qsTr("剪贴板暂不可用"))
                     } catch (error) {}
-                    try { if (typeof lease.dispose === "function") lease.dispose() } catch (error) {}
+                    root.encodeAttempt += 1
+                    root.releaseLease()
                     root.finishImage()
                 }
                 if (op) {
@@ -226,27 +268,47 @@ Item {
                     done()
                 } else {
                     root.toastWarn(qsTr("剪贴板暂不可用"))
+                    root.encodeAttempt += 1
+                    root.releaseLease()
                     root.finishImage()
                 }
                 return
             }
             if (status.indexOf("fail") >= 0 || status.indexOf("error") >= 0 || status.indexOf("cancel") >= 0) {
                 settled = true
-                root.toastWarn(lease.errorString ? String(lease.errorString) : qsTr("分享卡生成失败"))
+                const message = lease.errorString ? String(lease.errorString) : qsTr("分享卡生成失败")
+                root.toastWarn(message)
+                root.encodeAttempt += 1
+                root.releaseLease()
                 root.finishImage()
             }
         }
+        root.activeLeaseHandler = settle
         try { if (lease.changed) lease.changed.connect(settle) } catch (error) {}
         settle()
     }
 
     function finishImage() {
-        root.exporting = false
-        root.busy = false
+        root.resetImageBusy()
         root.closed()
         root.closeSelf()
     }
 
+    // 编码或写剪贴板卡住时的兜底：不让「生成中…」永久占住按钮。
+    Timer {
+        id: encodeTimeout
+        interval: 8000
+        repeat: false
+        running: root.busy
+        onTriggered: {
+            if (root.busy) root.abortImage(qsTr("分享卡生成超时，请重试"))
+        }
+    }
+
+    Component.onDestruction: {
+        root.encodeAttempt += 1
+        root.releaseLease()
+    }
 
     Timer {
         id: encodeDelay
@@ -271,7 +333,63 @@ Item {
         } catch (error) {}
     }
 
-    Component.onCompleted: root.loadPayload()
+    function usableLyric(text) {
+        const s = String(text || "").trim()
+        if (s.length < 2) return false
+        if (/^(作词|作詞|作曲|编曲|編曲|制作人|製作人|制作|監製|监制|混音|母带|母帶|录音|錄音|和声|和聲|出品|词|詞|曲)\s*[:：]/.test(s)) return false
+        if (/[：:]\s*$/.test(s) && s.length <= 8) return false
+        if (root.songTitle.length > 0 && s.indexOf(" - ") >= 0 && s.indexOf(root.songTitle) >= 0) return false
+        return true
+    }
+    function loadLyric() {
+        let line = null
+        try {
+            const p = root.livePlayer
+            let snap = null
+            if (p && typeof p.lyricSnapshot === "function") snap = p.lyricSnapshot()
+            if (snap) {
+                const cur = snap.currentLine || null
+                if (cur && root.usableLyric(cur.lineText)) line = cur
+                if (!line && snap.lines && snap.lines.length > 0) {
+                    let idx = Number(snap.currentIndex)
+                    if (!isFinite(idx) || idx < 0) idx = 0
+                    // 00:00 停在开头时当前行常是歌名/作词/作曲等头部信息：向后先找真正的歌词，
+                    // 找不到再向前回看，避免歌词卡只显示制作名单。
+                    for (let step = 0; step <= 10 && !line; ++step) {
+                        const candidates = []
+                        if (idx + step < snap.lines.length) candidates.push(snap.lines[idx + step])
+                        if (step > 0 && idx - step >= 0) candidates.push(snap.lines[idx - step])
+                        for (let j = 0; j < candidates.length; ++j) {
+                            const candidate = candidates[j]
+                            if (candidate && root.usableLyric(candidate.lineText)) {
+                                line = candidate
+                                break
+                            }
+                        }
+                    }
+                    if (!line) {
+                        for (let i = 0; i < snap.lines.length; ++i) {
+                            const candidate = snap.lines[i]
+                            if (candidate && root.usableLyric(candidate.lineText)) {
+                                line = candidate
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if (!line && p && p.lyricsInfo && p.lyricsInfo.currentLine
+                    && String(p.lyricsInfo.currentLine.lineText || "").trim().length > 0)
+                line = p.lyricsInfo.currentLine
+        } catch (error) { line = null }
+        root.lyricText = line ? String(line.lineText || "").trim() : ""
+        root.lyricTranslation = line ? String(line.translation || "").trim() : ""
+    }
+
+    Component.onCompleted: {
+        root.loadPayload()
+        root.loadLyric()
+    }
 
     // 卡面：导出时高度收成 486（藏掉动作区），正常时铺满整个弹窗内容区。
     Rectangle {
@@ -302,7 +420,7 @@ Item {
             height: 304
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            anchors.topMargin: 26
+            anchors.topMargin: 24
 
             Image {
                 id: coverImage
@@ -362,6 +480,51 @@ Item {
                 border.width: 1
                 border.color: root.dark ? "#26ffffff" : "#12000000"
             }
+            // 歌词卡模板：在封面上覆一层柔和暗色渐层，居中显示当前歌词句与翻译。
+            Rectangle {
+                visible: root.cardTemplate === "lyric"
+                anchors.fill: parent
+                radius: 20
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "#66000000" }
+                    GradientStop { position: 0.45; color: "#b0000000" }
+                    GradientStop { position: 1.0; color: "#d9000000" }
+                }
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - 36
+                    spacing: 9
+                    Label {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: root.lyricText.length > 0 ? root.lyricText : root.songTitle
+                        color: "#ffffff"
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 5
+                        elide: Text.ElideRight
+                        lineHeight: 1.16
+                        font: root.hmFont(root.lyricText.length > 26 ? 20 : 25, Theme.semiboldWeight)
+                    }
+                    Label {
+                        width: parent.width
+                        visible: text.length > 0
+                        horizontalAlignment: Text.AlignHCenter
+                        text: root.lyricTranslation
+                        color: "#eadcda"
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        font: root.hmFont(12, Theme.regularWeight)
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 22
+                        height: 2
+                        radius: 1
+                        color: root.accentRed
+                    }
+                }
+            }
         }
 
         Label {
@@ -371,7 +534,7 @@ Item {
             anchors.leftMargin: 34
             anchors.rightMargin: 34
             anchors.top: coverBox.bottom
-            anchors.topMargin: 18
+            anchors.topMargin: 15
             text: root.songTitle
             color: root.fg
             elide: Text.ElideRight
@@ -383,7 +546,7 @@ Item {
             anchors.left: songLabel.left
             anchors.right: songLabel.right
             anchors.top: songLabel.bottom
-            anchors.topMargin: 6
+            anchors.topMargin: 5
             text: root.songArtist
             color: root.sub
             elide: Text.ElideRight
@@ -395,7 +558,7 @@ Item {
             anchors.left: songLabel.left
             anchors.right: songLabel.right
             anchors.top: artistLabel.bottom
-            anchors.topMargin: 4
+            anchors.topMargin: 3
             text: root.songAlbum.length > 0 ? qsTr("专辑 · ") + root.songAlbum : ""
             visible: text.length > 0
             color: root.faint
@@ -408,7 +571,7 @@ Item {
             anchors.left: songLabel.left
             anchors.right: songLabel.right
             anchors.top: albumLabel.visible ? albumLabel.bottom : artistLabel.bottom
-            anchors.topMargin: 18
+            anchors.topMargin: 14
             height: 1
             color: root.dark ? "#1affffff" : "#0f000000"
         }
@@ -418,7 +581,7 @@ Item {
             anchors.left: songLabel.left
             anchors.right: songLabel.right
             anchors.top: hairline.bottom
-            anchors.topMargin: 15
+            anchors.topMargin: 12
             height: 18
 
             Rectangle {
@@ -452,8 +615,46 @@ Item {
             visible: !root.exporting
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: brandRow.bottom
-            anchors.topMargin: 18
-            spacing: 10
+            anchors.topMargin: 12
+            spacing: 7
+
+            // 分享卡模板切换：标准卡 / 歌词卡。
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 6
+                Repeater {
+                    model: [
+                        { value: "standard", label: qsTr("标准卡") },
+                        { value: "lyric", label: qsTr("歌词卡") }
+                    ]
+                    delegate: Rectangle {
+                        id: templateChip
+                        required property var modelData
+                        readonly property bool selected: root.cardTemplate === modelData.value
+                        width: 82
+                        height: 26
+                        radius: 13
+                        color: templateHover.pressed ? "#33ffffff"
+                             : (selected ? "#33f04438" : (templateHover.containsMouse ? "#22ffffff" : "#16ffffff"))
+                        border.width: selected ? 1 : 0
+                        border.color: "#66f04438"
+                        Behavior on color { ColorAnimation { duration: 130 } }
+                        Label {
+                            anchors.centerIn: parent
+                            text: templateChip.modelData.label
+                            color: templateChip.selected ? "#ffffff" : (root.dark ? "#d8d0d4" : "#6d666b")
+                            font: root.hmFont(12, templateChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
+                        }
+                        MouseArea {
+                            id: templateHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.cardTemplate = templateChip.modelData.value
+                        }
+                    }
+                }
+            }
 
             Row {
                 spacing: 10

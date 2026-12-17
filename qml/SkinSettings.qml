@@ -19,6 +19,7 @@ ColumnLayout {
     // 这里读出宿主当前值回显，改动通过 settings.update("lyrics", ...) 写回，宿主那边也会同步变化。
     // 副行颜色不在宿主的 lyrics 域里，作为本皮肤的私有项存在 configuration 里，播放页优先采用。
     property var hostLyrics: ({})
+    property var lyricsLease: null
 
     function patch(part) {
         if (configuration && typeof configuration.patch === "function") configuration.patch(part);
@@ -29,17 +30,33 @@ ColumnLayout {
             root.hostLyrics = Object.assign({}, root.hostLyrics, value);
     }
 
+    // 按操作 state 只结算一次并断开信号：宿主完成一个设置操作时常会先后补 changed/completed，
+    // 两个都接又不清理，就会反复触发读设置、甚至级联出下一次读。
+    function settleOperation(op, fn) {
+        if (!op) { fn(); return }
+        let done = false
+        const finish = function () {
+            if (done) return
+            let st = -1
+            try { st = Number(op.state) } catch (error) {}
+            if (st === 0 || st === 1) return
+            done = true
+            try { if (op.changed) op.changed.disconnect(finish) } catch (error) {}
+            try { if (op.completed) op.completed.disconnect(finish) } catch (error) {}
+            fn()
+        }
+        try { if (op.changed) op.changed.connect(finish) } catch (error) {}
+        try { if (op.completed) op.completed.connect(finish) } catch (error) {}
+        finish()
+    }
+
     function readHostLyrics() {
         if (!root.plugin || !root.plugin.settings)
             return;
         try {
             const op = root.plugin.settings.read("lyrics");
-            const take = function () { root.applyHostLyrics(op && op.result); };
-            take();
-            if (op) {
-                if (op.state === 0 || op.state === 1) op.completed.connect(take);
-                op.changed.connect(take);
-            }
+            if (!op) return;
+            root.settleOperation(op, function () { root.applyHostLyrics(op.result) });
         } catch (error) {}
     }
 
@@ -50,11 +67,8 @@ ColumnLayout {
             return;
         try {
             const op = root.plugin.settings.update("lyrics", part);
-            const refresh = function () { root.readHostLyrics(); };
-            if (op) {
-                if (op.state === 0 || op.state === 1) op.completed.connect(refresh);
-                op.changed.connect(refresh);
-            }
+            if (!op) return;
+            root.settleOperation(op, function () { root.readHostLyrics() });
         } catch (error) {}
     }
 
@@ -83,6 +97,12 @@ ColumnLayout {
 
     readonly property color playedResolved: root.resolveLook("textColor", "useCoverColor", "playedColor", "followCoverColor", "#ffffff")
     readonly property color unplayedResolved: root.resolveLook("unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor", "#e6d8d0d5")
+    readonly property real previewScale: Math.max(0.8, Math.min(1.5, (typeof root.values.lyricScale === "number" ? root.values.lyricScale : 100) / 100))
+    readonly property real previewGap: Math.max(0.4, Math.min(2.0, (typeof root.values.lyricGap === "number" ? root.values.lyricGap : 100) / 100))
+    readonly property string performanceMode: {
+        const v = String(root.values.performanceMode || "auto")
+        return (v === "smooth" || v === "saver") ? v : "auto"
+    }
     readonly property color secondaryResolved: {
         if (root.values.lyricSecondaryUseCover === true) return root.coverColor;
         const own = root.values.lyricSecondaryColor;
@@ -107,10 +127,16 @@ ColumnLayout {
         root.readHostLyrics();
         try {
             if (root.plugin && root.plugin.settings)
-                root.plugin.settings.observe("huawei.skin.panel", "lyrics", function (value) {
+                root.lyricsLease = root.plugin.settings.observe("huawei.skin.panel", "lyrics", function (value) {
                     root.applyHostLyrics(value);
                 });
-        } catch (error) {}
+        } catch (error) { root.lyricsLease = null }
+    }
+    Component.onDestruction: {
+        if (root.lyricsLease && typeof root.lyricsLease.dispose === "function") {
+            try { root.lyricsLease.dispose() } catch (error) {}
+        }
+        root.lyricsLease = null
     }
 
     Label {
@@ -118,6 +144,69 @@ ColumnLayout {
         text: qsTr("歌词显示")
         color: Theme.floatingText
         font: Theme.font(13, Theme.semiboldWeight)
+    }
+
+    // 1.1.0：歌词设置即时预览卡。改字号/行距时这里同帧反馈，不用来回关面板看播放页效果。
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 148
+        radius: 14
+        color: "#14ffffff"
+        border.width: 1
+        border.color: "#1fffffff"
+        clip: true
+        Label {
+            x: 12
+            y: 8
+            text: qsTr("预览")
+            color: Theme.floatingSecondaryText
+            font: Theme.font(10, Theme.mediumWeight)
+            opacity: 0.75
+        }
+        Column {
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: 6
+            width: parent.width - 28
+            spacing: Math.round(7 * root.previewGap)
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("穿过云层 我试着努力向你奔跑")
+                color: root.unplayedResolved
+                opacity: 0.55
+                elide: Text.ElideRight
+                font: Theme.font(Math.round(13 * root.previewScale), Theme.regularWeight)
+            }
+            Column {
+                width: parent.width
+                spacing: Math.max(2, Math.round(3 * root.previewGap))
+                Label {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("但那个人已经不是我")
+                    color: root.playedResolved
+                    elide: Text.ElideRight
+                    font: Theme.font(Math.round(19 * root.previewScale), Theme.semiboldWeight)
+                }
+                Label {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("Somewhere I can still feel you")
+                    color: root.secondaryResolved
+                    elide: Text.ElideRight
+                    font: Theme.font(Math.round(11 * root.previewScale), Theme.regularWeight)
+                }
+            }
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: qsTr("风停了 云也慢慢散了")
+                color: root.unplayedResolved
+                opacity: 0.55
+                elide: Text.ElideRight
+                font: Theme.font(Math.round(13 * root.previewScale), Theme.regularWeight)
+            }
+        }
     }
 
     RowLayout {
@@ -128,6 +217,7 @@ ColumnLayout {
             Layout.preferredWidth: 160
             from: 80; to: 150; stepSize: 5
             value: typeof root.values.lyricScale === "number" ? root.values.lyricScale : 100
+            onValueChanged: if (pressed) root.patch({ lyricScale: Math.round(value) })
             onPressedChanged: if (!pressed) root.patch({ lyricScale: Math.round(value) })
         }
         Label { text: Math.round(lyricSlider.value) + "%"; color: Theme.floatingSecondaryText; font: Theme.font(12, Theme.regularWeight) }
@@ -318,6 +408,71 @@ ColumnLayout {
                 onDynamicConfirmed: root.updateHostLyrics({ unplayedTextColor: "", unplayedUseCoverColor: true })
             }
         }
+    }
+
+    Label {
+        Layout.fillWidth: true
+        text: qsTr("性能与动效")
+        color: Theme.floatingText
+        font: Theme.font(13, Theme.semiboldWeight)
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("性能档位")
+            color: Theme.floatingText
+            font: Theme.font(13, Theme.regularWeight)
+        }
+        Row {
+            spacing: 6
+            Repeater {
+                model: [
+                    { value: "auto", label: qsTr("自动") },
+                    { value: "smooth", label: qsTr("流畅") },
+                    { value: "saver", label: qsTr("省电") }
+                ]
+                delegate: Rectangle {
+                    id: perfChip
+                    required property var modelData
+                    readonly property bool selected: root.performanceMode === modelData.value
+                    width: 54
+                    height: 28
+                    radius: 9
+                    color: perfHover.pressed ? "#33ffffff"
+                         : (selected ? "#33f04438" : (perfHover.containsMouse ? "#22ffffff" : "#18ffffff"))
+                    border.width: selected ? 1 : 0
+                    border.color: "#66f04438"
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Label {
+                        anchors.centerIn: parent
+                        text: perfChip.modelData.label
+                        color: perfChip.selected ? "#ffffff" : "#cfc9cd"
+                        font: Theme.font(12, perfChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
+                    }
+                    MouseArea {
+                        id: perfHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.patch({ performanceMode: perfChip.modelData.value })
+                    }
+                }
+            }
+        }
+    }
+    Label {
+        Layout.fillWidth: true
+        text: {
+            if (root.performanceMode === "smooth")
+                return qsTr("流畅优先：保留实时频谱，停掉背景漂移、封面漂浮与呼吸循环。")
+            if (root.performanceMode === "saver")
+                return qsTr("省电：关闭实时频谱订阅与非必要动画，降低时钟采样，歌词与进度仍保持连续。")
+            return qsTr("自动（推荐）：窗口失焦或最小化时自动暂停动效与采样，回到窗口后无缝续上。")
+        }
+        wrapMode: Text.WordWrap
+        color: Theme.floatingSecondaryText
+        font: Theme.font(11, Theme.regularWeight)
     }
 
     Label {

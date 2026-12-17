@@ -29,7 +29,14 @@ Item {
             root.release();
             return;
         }
-        if (root.subscription) return;
+        if (root.subscription) {
+            // 订阅被宿主停掉（active=false）时先释放再重新订阅，否则旧订阅会一直挂着、
+            // 光晕永远收不到新帧。
+            let alive = true;
+            try { alive = root.subscription.active !== false; } catch (error) { alive = false; }
+            if (alive) return;
+            root.release();
+        }
         try {
             root.subscription = root.plugin.audio.spectrum.subscribe({
                 fps: 30,

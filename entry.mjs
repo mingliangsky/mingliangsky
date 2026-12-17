@@ -19,7 +19,9 @@ const skinDefaults = {
   lyricSecondaryColor: "",
   lyricSecondaryUseCover: false,
   wheel: true,
-  keyboard: true
+  keyboard: true,
+  // 1.1.0 性能档位：auto=窗口失焦/最小化自动降载，smooth=保留实时频谱但停掉背景/封面/呼吸循环，saver=省电模式关闭实时频谱并降低时钟采样。
+  performanceMode: "auto"
 };
 
 function object(value) {
@@ -50,6 +52,8 @@ function validateSkin(value) {
     errors.push("lyricSecondaryColor 必须是颜色字符串");
   if (value.lyricSecondaryUseCover !== undefined && !bool(value.lyricSecondaryUseCover))
     errors.push("lyricSecondaryUseCover 必须是布尔值");
+  if (value.performanceMode !== undefined && !["auto", "smooth", "saver"].includes(value.performanceMode))
+    errors.push("performanceMode 必须是 auto、smooth 或 saver");
   return errors.length ? { errors } : true;
 }
 
@@ -182,7 +186,7 @@ function presentSharePanel(ctx, input) {
   const op = safeCall(ctx.ui, "showDialog", [{
     component: SHARE_PANEL,
     width: 432,
-    height: 688,
+    height: 704,
     modal: true,
     closeOnMask: true
   }], "分享面板");
@@ -197,18 +201,36 @@ function installShareHandler(ctx) {
   }], "分享处理器注册");
 }
 
-function registerShareBridge(ctx) {
-  if (!hasMethod(ctx.sharing, "registerHandler")) return;
+// 首次授权合并：宿主会把同一插件在同一轮事件处理里并发发起的授权请求
+// 合并成一张清单，用户点一次「允许」即可同时授予分享、页面导航和宿主设置。
+// 已授权的项跳过；单独缺失时仍会各自弹出，不影响功能降级。
+function registerHostPermissions(ctx) {
   const permissions = ctx.permissions;
+  if (!hasApi(permissions)) return;
   if (hasMethod(permissions, "granted") && permissions.granted("sharing")) {
     installShareHandler(ctx);
-    return;
   }
-  const op = safeCall(permissions, "request", ["sharing", "在宿主分享入口里同时提供复制链接与复制文字"], "分享授权");
-  if (!op) return;
-  const done = function () { if (op.state === 2) installShareHandler(ctx); };
-  if (op.completed && typeof op.completed.connect === "function") op.completed.connect(done);
-  else done();
+  if (!hasMethod(permissions, "request")) return;
+  const requests = [
+    ["sharing", "在宿主分享入口里同时提供复制链接与复制文字", function () { installShareHandler(ctx); }],
+    ["navigation", "从播放页打开歌曲、歌手与专辑详情", null],
+    ["hostSettings", "同步宿主歌词位置、隐藏已播放等歌词设置", null]
+  ];
+  for (const item of requests) {
+    const capability = item[0];
+    if (hasMethod(permissions, "granted") && permissions.granted(capability)) continue;
+    const op = safeCall(permissions, "request", [capability, item[1]], capability + " 授权");
+    if (!op) continue;
+    if (item[2]) {
+      // EchoPluginOperation 没有 finished 属性；按 state 判断（2=成功），
+      // 已完成但错过 completed 的同步结果也能装上处理器。
+      const install = function () {
+        if (op.state === 2) item[2]();
+      };
+      if (typeof op.state === "number" && op.state >= 2) install();
+      else if (op.completed && typeof op.completed.connect === "function") op.completed.connect(install);
+    }
+  }
 }
 
 function hasApi(api) {
@@ -285,7 +307,7 @@ function activate(ctx) {
   const lyricsPage = hasApi(ui) ? ui.lyricsPage || null : null;
 
   registerReturnBridge(ctx);
-  registerShareBridge(ctx);
+  registerHostPermissions(ctx);
   applyUiStyleRules(ui);
 
   // TODO(plugin-api): 当宿主后续开放主题注册句柄时，此分支会自动恢复；当前缺失仅跳过主题，不阻断插件激活。

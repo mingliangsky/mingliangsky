@@ -148,10 +148,11 @@ Item {
         return pos
     }
     FrameAnimation {
-        running: root.visible && root.advancing && Theme.store.motionEnabled
+        running: root.visible && root.windowActive && root.advancing && Theme.store.motionEnabled
         onTriggered: {
             const now = Date.now()
-            if (now - root.clockSampleAt < 16)
+            // 省电档把共享时钟采样从约 60Hz 降到约 30Hz，进度条与歌词依然连续。
+            if (now - root.clockSampleAt < (root.saverMode ? 33 : 16))
                 return
             root.clockSampleAt = now
             root.readClock()
@@ -196,9 +197,21 @@ Item {
         ]
     }
     property bool qualityOpen: false
-    // —— 播放中的呼吸/漂浮动效（统一受「播放呼吸光晕」开关与减少动态偏好控制）——
+    // —— 播放中的呼吸/漂浮动效（统一受「播放呼吸光晕」开关、性能档位与减少动态偏好控制）——
     readonly property bool motionOn: !Theme.store || Theme.store.motionEnabled !== false
-    readonly property bool liveMotion: root.motionOn && root.advancing && root.visible && root.page !== null && root.page.active === true
+    readonly property string performanceMode: {
+        const v = String(root.values.performanceMode || "auto")
+        return (v === "smooth" || v === "saver") ? v : "auto"
+    }
+    // 窗口最小化或被其他应用盖住时暂停采样与非必要动画，回来后再无缝续上。
+    readonly property bool windowActive: typeof Qt !== "undefined" && Qt.application ? Qt.application.active !== false : true
+    readonly property bool saverMode: root.performanceMode === "saver"
+    readonly property bool smoothMode: root.performanceMode === "smooth"
+    // smooth（流畅优先）保留实时频谱，但停掉背景漂移/封面漂浮/呼吸循环；saver 连频谱订阅也停掉。
+    readonly property bool liveMotion: root.motionOn && root.windowActive && !root.saverMode && !root.smoothMode
+        && root.advancing && root.visible && root.page !== null && root.page.active === true
+    readonly property bool spectrumEnabled: root.windowActive && !root.saverMode && root.advancing
+        && root.visible && root.page !== null && root.page.active === true
     property real breathPhase: 0
     property real driftPhase: 0
     property real floatAmount: 0
@@ -216,6 +229,11 @@ Item {
         root.qualityOpen = false;
         root.queuePanelOpen = true;
     }
+    // 面板/搜索框用完后把键盘焦点还给播放页全局快捷键层，避免焦点留在已收起的输入框里吃掉空格/方向键。
+    function focusKeyboard() {
+        if (keyCatcher)
+            keyCatcher.forceActiveFocus()
+    }
     // 点遮罩关闭：让面板自己走完 120ms 退场（它退完才发 closed），不要直接把 Loader 拔掉。
     function closePanels() {
         const active = root.volumePanelOpen ? volumeLoader.item : queueLoader.item
@@ -225,6 +243,7 @@ Item {
         }
         root.volumePanelOpen = false
         root.queuePanelOpen = false
+        root.focusKeyboard()
     }
 
     property bool favoriteLocal: false
@@ -240,16 +259,35 @@ Item {
     // 播放页浮在某条主路由之上：进来时异步读一次，记下这条「底下的路由」。
     // 从详情页退回时，常驻播放条要凭这条路由名判断「已经回来了」，再把播放页弹回。
     property string baseRoute: ""
+    // EchoPluginOperation 没有 finished 属性（SDK 只有 state/changed/completed），
+    // 统一按 state 判断：0=等待 1=执行中，>=2 为已结束；已结束的同步落定，未完的等 completed。
+    function settleOperation(op, fn) {
+        if (!op) { fn(); return }
+        let done = false
+        const finish = function () {
+            if (done) return
+            let st = -1
+            try { st = Number(op.state) } catch (error) {}
+            if (st === 0 || st === 1) return
+            done = true
+            try { if (op.changed) op.changed.disconnect(finish) } catch (error) {}
+            try { if (op.completed) op.completed.disconnect(finish) } catch (error) {}
+            fn()
+        }
+        try { if (op.changed) op.changed.connect(finish) } catch (error) {}
+        try { if (op.completed) op.completed.connect(finish) } catch (error) {}
+        finish()
+    }
     function captureRoute() {
         try {
             const nav = root.plugin && root.plugin.ui ? root.plugin.ui.navigation : null;
             if (!nav || typeof nav.read !== "function") return;
             const op = nav.read();
-            const apply = function () {
+            if (!op) return;
+            root.settleOperation(op, function () {
                 const name = String((op.result && op.result.name) || "");
                 if (name) root.baseRoute = name;
-            };
-            if (op.finished) apply(); else op.completed.connect(apply);
+            });
         } catch (error) {}
     }
     Component.onCompleted: {
@@ -263,6 +301,12 @@ Item {
         root.watchLyricLook()
         root.showShareNotice()
     }
+    Component.onDestruction: {
+        if (root.lyricLookLease && typeof root.lyricLookLease.dispose === "function") {
+            try { root.lyricLookLease.dispose() } catch (error) {}
+        }
+        root.lyricLookLease = null
+    }
 
     // —— 分享弹窗提示接力 ——
     // 分享弹窗（ShareSheet）自己的 toast 画在弹窗底部，弹窗一关卡就跟着消失；
@@ -275,6 +319,10 @@ Item {
             if (!n || typeof n !== "object" || !n.seq) return
             if (Number(n.seq) === root.shareNoticeSeq) return
             root.shareNoticeSeq = Number(n.seq)
+            // 消费后立即清空共享状态：播放页关掉再重开时不会把上次的旧提示再弹一遍。
+            try {
+                if (ui && typeof ui.setState === "function") ui.setState({ "shareNotice": null })
+            } catch (error) {}
             const text = String(n.text || "")
             if (text.length === 0 || !root.plugin || !root.plugin.toast) return
             if (n.kind === "warn") root.plugin.toast.warning(text)
@@ -315,11 +363,7 @@ Item {
                     return
                 root.lyricLook = value
             }
-            take()
-            if (op) {
-                if (op.state === 0 || op.state === 1) op.completed.connect(take)
-                op.changed.connect(take)
-            }
+            if (op) root.settleOperation(op, take)
         } catch (error) {}
     }
     readonly property color lyricAccent: {
@@ -343,6 +387,7 @@ Item {
     // 留空表示沿用宿主默认（翻译/罗马音跟宿主取色）。
     readonly property string lyricSecondaryOverride: typeof root.values.lyricSecondaryColor === "string" ? root.values.lyricSecondaryColor : ""
     readonly property bool lyricSecondaryFollowCover: root.values.lyricSecondaryUseCover === true
+    property var lyricLookLease: null
     function watchLyricLook() {
         const apply = function (value) {
             if (!value || typeof value !== "object")
@@ -355,15 +400,15 @@ Item {
         try {
             // read 是异步操作：state 0/1 时结果要等 completed，之后 result 才有效。
             const op = root.plugin.settings.read("lyrics")
-            const take = function () { apply(op && op.result) }
-            take()
-            if (op) {
-                if (op.state === 0 || op.state === 1) op.completed.connect(take)
-                op.changed.connect(take)
-            }
+            if (op) root.settleOperation(op, function () { apply(op.result) })
         } catch (error) {}
-        // 用户在宿主设置里改全局歌词颜色时同步刷新。
-        try { root.plugin.settings.observe("huawei.lyric.look", "lyrics", apply) } catch (error) {}
+        // 用户在宿主设置里改全局歌词颜色时同步刷新。租约必须留着，播放页销毁时释放，
+        // 否则关掉播放页后旧观察者还挂在宿主的 lyrics 域上。
+        try {
+            if (root.lyricLookLease && typeof root.lyricLookLease.dispose === "function")
+                root.lyricLookLease.dispose()
+            root.lyricLookLease = root.plugin.settings.observe("huawei.lyric.look", "lyrics", apply)
+        } catch (error) { root.lyricLookLease = null }
     }
 
     function armReturn() {
@@ -378,7 +423,8 @@ Item {
                 : null;
             if (part && part.valid && part.actions && part.actions.includes("close")) {
                 const op = part.invoke("close");
-                if (op && !(op.finished && op.state === EchoPluginOperation.Failed)) return;
+                // 操作已失败才退回页面命令；等待中或已成功都交给它自己收尾。
+                if (op && Number(op.state) !== EchoPluginOperation.Failed) return;
             }
         } catch (error) {
         }
@@ -436,7 +482,7 @@ Item {
     SpectrumProbe {
         id: spectrum
         plugin: root.plugin
-        playing: root.advancing && root.visible && root.page !== null && root.page.active === true
+        playing: root.spectrumEnabled
     }
 
     // 呼吸（光晕/光晕圈）、背景慢漂移、封面轻漂浮：各跑各的周期，互不同相，画面才不呆板。
@@ -766,13 +812,15 @@ Item {
                     root.armReturn();
                     const op = nav.navigate({ name: name, resourceId: resourceId });
                     if (!op) return false;
-                    if (op.finished) {
+                    const closeOnSuccess = function () {
                         if (op.state === EchoPluginOperation.Succeeded) root.closePlayback();
+                    };
+                    if (typeof op.state === "number" && op.state >= 2) {
+                        closeOnSuccess();
                         return true;
                     }
-                    op.completed.connect(function () {
-                        if (op.state === EchoPluginOperation.Succeeded) root.closePlayback();
-                    });
+                    if (op.completed && typeof op.completed.connect === "function")
+                        op.completed.connect(closeOnSuccess);
                     return true;
                 } catch (error) {
                     return false;
@@ -1022,6 +1070,11 @@ Item {
             if (event.key === Qt.Key_Escape) {
                 const panelOpen = root.volumePanelOpen || root.queuePanelOpen || root.qualityOpen;
                 if (panelOpen) {
+                    const activePanel = root.volumePanelOpen ? volumeLoader.item : (root.queuePanelOpen ? queueLoader.item : null)
+                    if (activePanel && typeof activePanel.dismissOverlay === "function" && activePanel.dismissOverlay()) {
+                        event.accepted = true;
+                        return;
+                    }
                     root.closePanels();
                     root.qualityOpen = false;
                 } else {
@@ -1307,7 +1360,10 @@ Item {
                     height: volumeLoader.height
                     player: root.player
                     glass: root.values.glass !== false
-                    onClosed: root.volumePanelOpen = false
+                    onClosed: {
+                        root.volumePanelOpen = false
+                        root.focusKeyboard()
+                    }
                 }
             }
         }
@@ -1324,10 +1380,16 @@ Item {
             sourceComponent: Component {
                 QueuePanel {
                     player: root.player
+                    playlist: root.plugin && root.plugin.playlist ? root.plugin.playlist : null
+                    plugin: root.plugin
                     width: queueLoader.width
                     height: queueLoader.height
                     glass: root.values.glass !== false
-                    onClosed: root.queuePanelOpen = false
+                    onClosed: {
+                        root.queuePanelOpen = false
+                        root.focusKeyboard()
+                    }
+                    onSearchFocusReleased: root.focusKeyboard()
                 }
             }
         }

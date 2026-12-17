@@ -68,8 +68,11 @@ Item {
     // 路由时执行一次 playback 命令，把播放页按原样重新打开。
     function opDone(op, fn) {
         if (!op) return;
-        if (op.finished) { fn(); return; }
-        op.completed.connect(fn);
+        // EchoPluginOperation 没有 finished 属性；0/1 为进行中，>=2 为已结束。
+        const state = typeof op.state === "number" ? op.state : -1;
+        if (state >= 2) { fn(); return; }
+        if (op.completed && typeof op.completed.connect === "function") op.completed.connect(fn);
+        else if (state < 0) fn();
     }
     function routeName(state) {
         if (!state) return "";

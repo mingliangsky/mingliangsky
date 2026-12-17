@@ -257,9 +257,12 @@ Item {
     function refresh() {
         if (seekMouse.pressed)
             return
-        if (!playerReady || typeof player.samplePosition !== "function")
+        if (!playerReady)
             return
-        const pos = root.sharedPosition >= 0 ? root.sharedPosition : player.samplePosition()
+        // 有共享采样时不必依赖 player.samplePosition，避免宿主未暴露该函数时进度条卡死。
+        let pos = root.shownPosition
+        if (root.sharedPosition >= 0) pos = root.sharedPosition
+        else if (typeof player.samplePosition === "function") pos = player.samplePosition()
         if (root.pendingSeek >= 0) {
             if (Math.abs(pos - root.pendingSeek) > 900 && Date.now() - root.pendingSeekAt < 1000)
                 return
@@ -400,7 +403,8 @@ Item {
             id: playedFill
             anchors.left: rail.left
             anchors.verticalCenter: rail.verticalCenter
-            width: seek.thumbX + thumb.width / 2
+            // 100% 时圆点中心已钳制在轨道末端，按钳制后的位置算，已播段不会溢出轨道半个圆点。
+            width: Math.max(0, Math.min(rail.width, thumb.x + thumb.width))
             height: rail.height
             radius: height / 2
             visible: !root.live && width > 0
