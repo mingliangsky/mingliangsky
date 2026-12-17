@@ -55,5 +55,9 @@
     "播放页",
     "透明玻璃",
     "HarmonyOS"
-  ]
+  ],
+  "distribution": {
+    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.1.0/huawei-music-theme-1.1.0.echomod",
+    "sha256": "2d5cb47788f79c055ac6eeb06430da00109786dd53677ab559588cd7962a79ff"
+  }
 }
