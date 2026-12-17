@@ -34,9 +34,9 @@ Item {
         anchors.topMargin: root.topInset
         anchors.bottomMargin: root.bottomInset
         radius: root.cornerRadius
-        color: root.dark ? "#5e17131a" : "#b8ffffff"
+        color: root.dark ? "#b3181718" : "#d9ffffff"
         border.width: 1
-        border.color: root.dark ? "#1affffff" : "#12000000"
+        border.color: root.dark ? "#26ffffff" : "#16000000"
 
         // 顶部白墨渐层：玻璃的"面"感，底部渐隐不留硬边。
         Rectangle {
@@ -50,6 +50,21 @@ Item {
             }
         }
 
+        // 顶部一层极淡的华为红反光，和整页背景的红色光晕接上，底栏不再像孤立黑块。
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 1
+            height: 30
+            radius: Math.max(0, root.cornerRadius - 1)
+            opacity: root.dark ? 0.07 : 0.045
+            gradient: Gradient {
+                GradientStop { position: 0; color: Theme.accent }
+                GradientStop { position: 1; color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0) }
+            }
+        }
+
         // 顶沿高光：与播放页卡片的 GlassPanel 同一语言。
         Rectangle {
             anchors.left: parent.left
@@ -58,7 +73,19 @@ Item {
             anchors.leftMargin: root.cornerRadius
             anchors.rightMargin: root.cornerRadius
             height: 1
-            color: root.dark ? "#2effffff" : "#b3ffffff"
+            color: root.dark ? "#38ffffff" : "#c0ffffff"
+        }
+
+        // 底部压一条细暗边，浅色下也能和页面底色分出边界。
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: root.cornerRadius
+            anchors.rightMargin: root.cornerRadius
+            anchors.bottomMargin: 1
+            height: 1
+            color: root.dark ? "#4d000000" : "#0d000000"
         }
     }
 

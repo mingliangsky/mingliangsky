@@ -5,7 +5,13 @@
 const THEME_ID = "huawei-music";
 const SKIN_ID = "huawei-music-player";
 
-const themeDefaults = { redGlow: 45, coverAmbient: true, brand: true };
+const themeDefaults = {
+  redGlow: 45,
+  coverAmbient: true,
+  ambientStrength: 55,
+  ambientMotion: true,
+  brand: true
+};
 const skinDefaults = {
   glass: true,
   ambient: true,
@@ -37,6 +43,8 @@ function validateTheme(value) {
   if (!object(value)) return false;
   return (value.redGlow === undefined || range(value.redGlow, 0, 100)) &&
     (value.coverAmbient === undefined || bool(value.coverAmbient)) &&
+    (value.ambientStrength === undefined || range(value.ambientStrength, 0, 100)) &&
+    (value.ambientMotion === undefined || bool(value.ambientMotion)) &&
     (value.brand === undefined || bool(value.brand));
 }
 function validateSkin(value) {
@@ -61,13 +69,13 @@ function colors(dark) {
   // 5.9.1（P2）：主界面配色往华为那套压一档 —— 侧栏比主区略深、卡片比主区略亮、
   // 边框压到只起分界作用，红只在真正需要被看见的地方出现。
   return dark ? {
-    shell: "#141314", sidebar: "#191819", main: "#1f1e1f", card: "#292829",
-    elevated: "#333233", player: "#1b1a1b", text: "#f2f0f1",
-    secondaryText: "#a29ea2", border: "#343233", accent: "#f04438"
+    shell: "#121112", sidebar: "#171617", main: "#1e1d1f", card: "#272628",
+    elevated: "#313032", player: "#191819", text: "#f3f1f2",
+    secondaryText: "#a8a3a8", border: "#353335", accent: "#f04438"
   } : {
-    shell: "#f4f3f4", sidebar: "#f2f1f2", main: "#fbfafb", card: "#ffffff",
-    elevated: "#eae7e9", player: "#ffffff", text: "#1f1c1f",
-    secondaryText: "#6f686d", border: "#e6e1e4", accent: "#e63329"
+    shell: "#f3f2f3", sidebar: "#efedef", main: "#fbfafb", card: "#ffffff",
+    elevated: "#eae7ea", player: "#ffffff", text: "#1e1b1e",
+    secondaryText: "#6d666b", border: "#e4dfe3", accent: "#e63329"
   };
 }
 function mini(dark) {
@@ -79,18 +87,18 @@ function variant(dark) {
   return {
     palette: colors(dark),
     background: { kind: "gradient", angle: 180, stops: dark ? [
-      { position: 0, color: "#1f1e1f" }, { position: 0.55, color: "#1f1e1f" }, { position: 1, color: "#1c1b1c" }
+      { position: 0, color: "#201f21" }, { position: 0.52, color: "#1e1d1f" }, { position: 1, color: "#191819" }
     ] : [
-      { position: 0, color: "#ffffff" }, { position: 0.55, color: "#fbfafb" }, { position: 1, color: "#f5f3f4" }
+      { position: 0, color: "#ffffff" }, { position: 0.52, color: "#fbfafb" }, { position: 1, color: "#f3f0f2" }
     ] },
-    accentGradient: { height: 100, opacity: 0.55, angle: 180, stops: [
-      { position: 0, color: dark ? "#0cf04438" : "#08e63329" },
+    accentGradient: { height: 100, opacity: 0.62, angle: 180, stops: [
+      { position: 0, color: dark ? "#12f04438" : "#0ce63329" },
       { position: 1, color: "#00000000" }
     ] },
-    material: { blurSigma: 34, backdropFillOpacity: dark ? 0.64 : 0.7 },
-    surface: { floating: dark ? 0.78 : 0.84, dialog: 0.94 },
+    material: { blurSigma: 38, backdropFillOpacity: dark ? 0.66 : 0.72 },
+    surface: { floating: dark ? 0.8 : 0.86, dialog: 0.95 },
     mini: mini(dark),
-    pageTransition: { enabled: true, durationMs: 200, mode: "out-in", enterOpacity: 0, enterY: 5, leaveOpacity: 0, leaveY: -5 }
+    pageTransition: { enabled: true, durationMs: 220, mode: "out-in", enterOpacity: 0, enterY: 6, leaveOpacity: 0, leaveY: -6 }
   };
 }
 
@@ -308,10 +316,12 @@ function activate(ctx) {
 
   registerReturnBridge(ctx);
   registerHostPermissions(ctx);
-  applyUiStyleRules(ui);
 
   // TODO(plugin-api): 当宿主后续开放主题注册句柄时，此分支会自动恢复；当前缺失仅跳过主题，不阻断插件激活。
   themeLease = safeCall(appearance, "registerTheme", [THEME_DEFINITION], "主题注册");
+
+  // 主题注册成功之后再做样式规则，避免样式规则异常反过来影响主题进入主题中心。
+  applyUiStyleRules(ui);
 
   // TODO(plugin-api): 当宿主后续开放播放页皮肤注册句柄时，此分支会自动恢复；当前缺失仅跳过皮肤，不回滚主题。
   skinLease = safeCall(lyricsPage, "registerSkin", [SKIN_DEFINITION], "播放页皮肤注册");

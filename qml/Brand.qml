@@ -32,7 +32,23 @@ Item {
             height: 26
             radius: 8
             color: Theme.accent
+            border.width: 1
+            border.color: Theme.dark ? "#33ffffff" : "#1a000000"
+            gradient: Gradient {
+                GradientStop { position: 0; color: Theme.dark ? "#f65d50" : "#f04438" }
+                GradientStop { position: 1; color: Theme.dark ? "#d52e25" : "#dc3027" }
+            }
             anchors.verticalCenter: parent.verticalCenter
+            // 顶部一点高光，让红色方块有鹅卵石按键的立体感。
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 1
+                height: 10
+                radius: 7
+                color: "#24ffffff"
+            }
             Text {
                 anchors.centerIn: parent
                 text: "♪"
