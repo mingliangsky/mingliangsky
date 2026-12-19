@@ -14,6 +14,7 @@ ColumnLayout {
     spacing: 12
     readonly property var values: configuration && configuration.values ? configuration.values : ({})
     readonly property bool ambientOn: root.values.coverAmbient !== false
+    readonly property bool immersiveOn: root.values.immersiveLight !== false
 
     function patch(part) {
         if (configuration && typeof configuration.patch === "function") configuration.patch(part);
@@ -38,6 +39,8 @@ ColumnLayout {
             Layout.preferredWidth: 170
             from: 0; to: 100; stepSize: 5
             value: typeof root.values.redGlow === "number" ? root.values.redGlow : 45
+            // 1.2.1：拖动过程中实时写入主题配置，松手再落一次终值，调节红光晕时肉眼马上看到变化。
+            onValueChanged: if (pressed) root.patch({ redGlow: Math.round(value) })
             onPressedChanged: if (!pressed) root.patch({ redGlow: Math.round(value) })
         }
         Label {
@@ -78,6 +81,8 @@ ColumnLayout {
             enabled: root.ambientOn
             from: 0; to: 100; stepSize: 5
             value: typeof root.values.ambientStrength === "number" ? root.values.ambientStrength : 55
+            // 1.2.1：拖动时实时预览环境色强度，关闭环境色时保持禁用不写入。
+            onValueChanged: if (pressed && enabled) root.patch({ ambientStrength: Math.round(value) })
             onPressedChanged: if (!pressed && enabled) root.patch({ ambientStrength: Math.round(value) })
         }
         Label {
@@ -113,6 +118,62 @@ ColumnLayout {
     }
 
     Label {
+        text: qsTr("沉浸光感")
+        color: Theme.floatingText
+        font: Theme.font(12, Theme.semiboldWeight)
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("底栏与播放页光感")
+            color: Theme.floatingText
+            font: Theme.font(13, Theme.regularWeight)
+        }
+        EchoSwitch {
+            checked: root.values.immersiveLight !== false
+            onToggled: root.patch({ immersiveLight: checked })
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        opacity: root.immersiveOn ? 1 : 0.42
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("光感强度")
+            color: Theme.floatingText
+            font: Theme.font(13, Theme.regularWeight)
+        }
+        EchoSlider {
+            id: immersiveSlider
+            Layout.preferredWidth: 170
+            enabled: root.immersiveOn
+            from: 0; to: 100; stepSize: 5
+            value: typeof root.values.immersiveStrength === "number" ? root.values.immersiveStrength : 60
+            onValueChanged: if (pressed && enabled) root.patch({ immersiveStrength: Math.round(value) })
+            onPressedChanged: if (!pressed && enabled) root.patch({ immersiveStrength: Math.round(value) })
+        }
+        Label {
+            Layout.preferredWidth: 38
+            horizontalAlignment: Text.AlignRight
+            text: Math.round(immersiveSlider.value) + "%"
+            color: Theme.floatingSecondaryText
+            font: Theme.font(12, Theme.regularWeight)
+        }
+    }
+
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.topMargin: 2
+        Layout.bottomMargin: 2
+        height: 1
+        color: Theme.floatingSecondaryText
+        opacity: 0.2
+    }
+
+    Label {
         text: qsTr("品牌与侧栏")
         color: Theme.floatingText
         font: Theme.font(12, Theme.semiboldWeight)
@@ -134,7 +195,7 @@ ColumnLayout {
 
     Label {
         Layout.fillWidth: true
-        text: qsTr("封面环境色与光晕只作用于背景层，红仅保留在品牌和当前操作上；窗口失焦或开启减少动效时背景呼吸自动暂停。")
+        text: qsTr("封面环境色与光晕作用于背景层；底栏与播放页光感共用本组开关与强度（含播放页歌词玻璃高亮、进度点与音量点光晕）；窗口失焦或开启减少动效时动态光效自动收敛为静态光感。")
         color: Theme.floatingSecondaryText
         wrapMode: Text.WordWrap
         font: Theme.font(12, Theme.regularWeight)

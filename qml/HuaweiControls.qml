@@ -11,15 +11,24 @@ Item {
     // 动效时长统一走 token，见 HmMotion.qml。
     HmMotion { id: motion }
     HmInk { id: ink }
+    // 1.2.2：字体、预览气泡与文字色统一走 HmStyle。
+    HmStyle { id: style }
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
-    function hmFont(pixelSize, weight) {
-        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    // 时间文字用等宽数字（tnum），避免秒数变化时逐位宽度跳动；字体不支持该特性时会自动退回普通数字。
+    function hmFont(pixelSize, weight, tabular) {
+        // 1.2.2：宿主界面缩放（>100%）下字号随界面等比回除，避免时间标签、预览气泡被放大 1.5 倍。
+        const size = root.uiScale > 1.001 ? pixelSize / root.uiScale : pixelSize
+        return style.hmFont(size, weight, tabular)
     }
+    // 宿主界面缩放比（1 = 100%），由播放页按「窗口逻辑尺寸 ÷ 页面尺寸」反推后传入。
+    property real uiScale: 1
     required property var player
     required property var page
     // 同一套控件在主窗口底栏与播放页整幅控制条里复用，只按 scaleFactor 缩放。
     property real scaleFactor: 1
+    // 1.2.2：全局沉浸光感强度（0–1），统一控制进度点光晕与气泡边缘亮度；不传时保持原样。
+    property real lightIntensity: 1
     // 平板版：播放卵石相对其它按键再放大一档，让中心视觉重心更明确。
     property real playScale: 1
     // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，控制条与歌词都读同一个值，
@@ -27,6 +36,8 @@ Item {
     // 这时控制条退回自己采样，行为与之前完全一致。
     property real sharedPosition: -1
     signal queueRequested
+    // 1.2.2：播控命令失败时通知上层弹提示（不再只写 console 静默失败）。
+    signal commandFailed(string message)
 
     readonly property bool playerReady: player !== null && typeof player === "object"
     readonly property var playerClock: playerReady && player.clock && typeof player.clock === "object" ? player.clock : ({})
@@ -96,18 +107,18 @@ Item {
     property real volumeEcho: -1
     property real volumeEchoAt: 0
     readonly property real volumeValue: {
-        const base = Math.max(0, Math.min(100, typeof root.volumeSnap === "number" && isFinite(root.volumeSnap) ? root.volumeSnap : 80))
+        const base = Math.max(0, Math.min(150, typeof root.volumeSnap === "number" && isFinite(root.volumeSnap) ? root.volumeSnap : 80))
         if (root.volumeEcho < 0) return base
         if (Date.now() - root.volumeEchoAt > 900) return base
         if (Math.abs(base - root.volumeEcho) < 1) return base
-        return Math.max(0, Math.min(100, root.volumeEcho))
+        return Math.max(0, Math.min(150, root.volumeEcho))
     }
 
     readonly property real playSize: 72 * scaleFactor * playScale
     readonly property real transportBox: 54 * scaleFactor
     readonly property real smallBox: 44 * scaleFactor
-    readonly property real transportGlyphW: 27 * scaleFactor
-    readonly property real transportGlyphH: 27 * scaleFactor
+    readonly property real transportGlyphW: 32 * scaleFactor
+    readonly property real transportGlyphH: 32 * scaleFactor
     readonly property real smallGlyph: 21 * scaleFactor
     // 三级节奏：播放键两侧留 22，跳曲键与次级键之间 26。
     readonly property real transportGap: 22 * scaleFactor
@@ -120,51 +131,97 @@ Item {
         return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
     }
     function callPlayer(method, args) {
-        if (!playerReady || typeof player[method] !== "function") return;
-        try { player[method](...args) } catch (error) { console.warn("[huawei-music] 播放器操作暂不可用：", method); }
+        if (!playerReady || typeof player[method] !== "function") {
+            root.commandFailed(qsTr("播放器暂时不可用，请稍后再试"));
+            return false;
+        }
+        try {
+            const ok = player[method](...args);
+            if (ok === false) root.commandFailed(qsTr("宿主拒绝了这次操作"));
+            return ok !== false;
+        } catch (error) {
+            console.warn("[huawei-music] 播放器操作暂不可用：", method, error && error.message ? error.message : error);
+            root.commandFailed(qsTr("操作没有完成，请重试"));
+            return false;
+        }
+    }
+    // 页面命令统一出口：通道缺失、被拒收或抛错都要让上层弹一句提示，不能只写 console。
+    function pageCommand(action, args, failText) {
+        if (!page || typeof page.command !== "function") {
+            console.warn("[huawei-music] 页面命令通道不可用：", action);
+            root.commandFailed(failText || qsTr("宿主暂时不接受这个操作，请稍后再试"));
+            return false;
+        }
+        try {
+            const ok = page.command(action, args);
+            if (ok === false) {
+                console.warn("[huawei-music] 页面命令被拒收：", action);
+                root.commandFailed(qsTr("宿主拒绝了这次操作"));
+                return false;
+            }
+            return true;
+        } catch (error) {
+            console.warn("[huawei-music] 页面命令失败：", action, error && error.message ? error.message : error);
+            root.commandFailed(failText || qsTr("操作没有完成，请重试"));
+            return false;
+        }
     }
     function transport(action) {
-        if (page && typeof page.command === "function") {
-            try { page.command(action) } catch (error) { console.warn("[huawei-music] 页面命令暂不可用：", action); }
-            return;
-        }
-        callPlayer(action, []);
+        if (page && typeof page.command === "function") return root.pageCommand(action, undefined);
+        return root.callPlayer(action, []);
     }
     function seekTo(ms) {
         const value = Math.round(ms);
         const revision = playerReady && player.revision !== undefined ? player.revision : "";
-        if (page && typeof page.command === "function") {
-            try { page.command("seek", { value: value, revision: revision }) } catch (error) { console.warn("[huawei-music] 进度命令暂不可用：seek"); }
-            return;
-        }
-        callPlayer("seek", [value]);
+        if (page && typeof page.command === "function") return root.pageCommand("seek", { value: value, revision: revision });
+        return root.callPlayer("seek", [value]);
     }
     function runCommand(action, args) {
-        if (!page || typeof page.command !== "function") return;
-        try { page.command(action, args) } catch (error) { console.warn("[huawei-music] 页面命令暂不可用：", action); }
+        if (!page || typeof page.command !== "function") {
+            root.commandFailed(qsTr("宿主暂时不接受这个操作，请稍后再试"));
+            return false;
+        }
+        return root.pageCommand(action, args);
     }
     function setVolume(next) {
-        const v = Math.max(0, Math.min(100, Number(next) || 0));
+        const v = Math.max(0, Math.min(150, Number(next) || 0));
         root.volumeEcho = v;
         root.volumeEchoAt = Date.now();
         if (root.playerReady && typeof root.player.setVolume === "function") {
-            try { root.player.setVolume(v) } catch (error) { console.warn("[huawei-music] 音量设置暂不可用：", error && error.message ? error.message : error); }
+            try {
+                const ok = root.player.setVolume(v);
+                if (ok === false) root.commandFailed(qsTr("宿主拒绝了这次操作"));
+            } catch (error) {
+                console.warn("[huawei-music] 音量设置暂不可用：", error && error.message ? error.message : error);
+                root.commandFailed(qsTr("音量调节没有生效，请重试"));
+            }
+        } else {
+            root.commandFailed(qsTr("播放器暂时不可用，请稍后再试"));
         }
     }
     // 拖拽目标值 / 松手后的“落点保护”：宿主 seek 是异步的，刚松手时采样位置还停在旧值，
 // 若直接刷新会把白点弹回去，看起来就像没跟手。这里等采样值靠拢（或 1s 超时）后再恢复跟随。
     property real dragTarget: 0
+    // 取消拖动（鼠标被系统截走/窗口失焦等）时回到按下前的位置，不把半路位置当提交。
+    property real dragStartPosition: 0
     property real pendingSeek: -1
     property real pendingSeekAt: 0
 
     // —— 歌词吸附 ——
-    // 宿主 0.1.14 给自带进度条加了「点击/拖动对齐歌词句首」，我们这条是自绘的，所以得自己算一次。
-    // 行为不自己定：完整照抄宿主规则，插件侧不再提供任何档位设置。
-    // 说明：宿主的 snapToLyric 开关没有开放给插件读（playback / lyrics 域都没有这个字段），
-    // 因此这里固定按宿主「开关打开时」的规则走，不设开关、不设档位。
-    // 宿主规则：距下一句 2.5 秒内对齐下一句，否则回当前句首，最多回退 10 秒。
-    property real hostNextWindow: 2500
-    property real hostBackLimit: 10000
+    // 宿主 0.1.15 起开放「歌词吸附」开关与宿主落点算法：
+    // settings.lyricControls 提供只读 snapToLyric，playback.lyrics.snap 提供 player.lyrics 模型。
+    // 开关关闭时完全不吸附；打开时直接用宿主的 snapIndexAt / singingStartAt，
+    // 插件不再自己复刻 2.5 秒前视 / 回退 10 秒规则，也不额外叠加歌词显示偏移。
+    property bool snapToLyric: false
+    readonly property var hostLyricSnapModel: {
+        try {
+            if (root.playerReady && root.player.lyrics && typeof root.player.lyrics.snapIndexAt === "function")
+                return root.player.lyrics
+        } catch (error) {}
+        return null
+    }
+    // 按下时的曲目代次：拖动途中切歌就放弃这次松手跳转，避免把旧曲位置写到新曲上。
+    property string dragRevision: ""
     // 缓存放在普通 JS 对象里原地更新，避免在悬停预览的绑定求值中写入 QML 属性触发绑定循环。
     property var lyricCache: ({ revision: "", starts: [], lines: [] })
 
@@ -201,10 +258,6 @@ Item {
         return { starts: starts, lines: entries }
     }
 
-    function lyricLineStarts() {
-        return root.lyricDocument().starts
-    }
-
     // 与宿主滑块提示一致：预览位置落在哪一句，就显示哪一句歌词。
     function lyricPreviewAt(ms) {
         const doc = root.lyricDocument()
@@ -222,28 +275,29 @@ Item {
     }
 
     function lyricSnapTarget(ms) {
-        const starts = root.lyricLineStarts()
-        if (starts.length === 0) return ms
-        // lowerBound：第一个 >= ms 的句首下标；prev 是它前一句。
-        let lo = 0
-        let hi = starts.length
-        while (lo < hi) {
-            const mid = (lo + hi) >> 1
-            if (starts[mid] < ms) lo = mid + 1
-            else hi = mid
-        }
-        const nextIndex = lo
-        const nextStart = nextIndex < starts.length ? starts[nextIndex] : -1
-        const prevStart = nextIndex > 0 ? starts[nextIndex - 1] : -1
-
-        if (nextStart >= 0 && nextStart - ms <= root.hostNextWindow) return nextStart
-        if (prevStart >= 0 && ms - prevStart <= root.hostBackLimit) return prevStart
-        return ms
+        const raw = Math.round(ms)
+        if (!root.snapToLyric) return raw
+        const model = root.hostLyricSnapModel
+        if (!model || typeof model.singingStartAt !== "function") return raw
+        let row = -1
+        try { row = model.snapIndexAt(raw, Math.round(root.durationMs)) } catch (error) { row = -1 }
+        if (!(row >= 0)) return raw
+        let at = -1
+        try { at = model.singingStartAt(row) } catch (error) { at = -1 }
+        return at >= 0 ? Math.round(at) : raw
     }
 
     function commitSeek() {
         if (!root.progressInteractive) return
+        // 松手前核对曲目代次：拖动过程中切了歌就放弃这次跳转，也不让白点落在旧曲的位置。
+        const revision = root.playerReady && root.player.revision !== undefined ? String(root.player.revision) : ""
+        if (root.dragRevision.length > 0 && revision.length > 0 && revision !== root.dragRevision) {
+            root.dragRevision = ""
+            return
+        }
+        root.dragRevision = ""
         const requested = root.dragTarget
+        // 松手时按当前歌词文档重新查一次落点（与宿主进度条一致）。
         const target = root.lyricSnapTarget(requested)
         if (target !== requested) {
             // 吸附后的落点要立刻反映到白点和气泡上，否则松手瞬间看着像弹回去了。
@@ -349,6 +403,11 @@ Item {
         readonly property bool previewVisible: interactive && root.hasTrack && root.durationMs > 0 && (seekMouse.containsMouse || seekMouse.pressed)
         readonly property real previewAnchorX: seekMouse.pressed ? seek.thumbX : seek.pointerX
         Accessible.name: root.busyReason === "" ? qsTr("播放进度") : root.busyReason === "seek" ? qsTr("播放进度，定位中") : qsTr("播放进度，缓冲中")
+        // 1.2.2：屏幕阅读器要能识别成滑条并直接调节，而不是只念一句名字。
+        Accessible.role: Accessible.Slider
+        Accessible.description: qsTr("左右方向键每次 5 秒")
+        Accessible.onIncreaseAction: if (seek.interactive) root.seekTo(root.shownPosition + 5000)
+        Accessible.onDecreaseAction: if (seek.interactive) root.seekTo(Math.max(0, root.shownPosition - 5000))
 
         Rectangle {
             id: rail
@@ -371,30 +430,36 @@ Item {
             y: rail.y
             height: rail.height
             visible: !root.live && root.climaxMarks.length > 0
-            opacity: 0.72
             Repeater {
                 model: root.climaxMarks
                 delegate: Item {
                     id: climaxMark
                     required property var modelData
+                    readonly property real startAt: Math.max(0, Math.min(1, Number(climaxMark.modelData.start)))
+                    readonly property real endAt: Math.max(0, Math.min(1, Number(climaxMark.modelData.end)))
                     width: climaxLayer.width
                     height: climaxLayer.height
+                    // 已播过的高潮刻度淡下去，只留前方待到的刻度作提示，避免被误认成第二个进度指针。
                     Rectangle {
-                        x: Math.max(0, Math.min(climaxMark.width - width, Number(climaxMark.modelData.start) * climaxMark.width - width / 2))
-                        y: -2
-                        width: 2
-                        height: climaxMark.height + 4
-                        radius: 1
+                        x: Math.max(0, Math.min(climaxMark.width - width, climaxMark.startAt * climaxMark.width - width / 2))
+                        y: -1
+                        width: 1.5
+                        height: climaxMark.height + 2
+                        radius: 0.75
                         color: "#ffffff"
+                        opacity: climaxMark.startAt <= seek.ratio + 0.002 ? 0.22 : 0.62
+                        Behavior on opacity { NumberAnimation { duration: motion.fast } }
                     }
                     Rectangle {
-                        visible: Number(climaxMark.modelData.end) > Number(climaxMark.modelData.start)
-                        x: Math.max(0, Math.min(climaxMark.width - width, Number(climaxMark.modelData.end) * climaxMark.width - width / 2))
-                        y: -2
-                        width: 2
-                        height: climaxMark.height + 4
-                        radius: 1
+                        visible: climaxMark.endAt > climaxMark.startAt
+                        x: Math.max(0, Math.min(climaxMark.width - width, climaxMark.endAt * climaxMark.width - width / 2))
+                        y: -1
+                        width: 1.5
+                        height: climaxMark.height + 2
+                        radius: 0.75
                         color: "#ffffff"
+                        opacity: climaxMark.endAt <= seek.ratio + 0.002 ? 0.22 : 0.62
+                        Behavior on opacity { NumberAnimation { duration: motion.fast } }
                     }
                 }
             }
@@ -408,30 +473,36 @@ Item {
             height: rail.height
             radius: height / 2
             visible: !root.live && width > 0
-            color: seek.hot ? "#ffffff" : "#f2eeee"
+            // 已播段加极淡的柔光渐变：起点略沉、靠近白点处提亮，悬停时整体再提一档。
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: seek.hot ? "#e0d9d9" : "#c9c1c1" }
+                GradientStop { position: 0.72; color: seek.hot ? "#ffffff" : "#f0eaea" }
+                GradientStop { position: 1.0; color: "#ffffff" }
+            }
             // 定位/缓冲时轻微呼吸，提示宿主正在处理这次跳转。
             opacity: root.busy ? 0.62 : 1
             Behavior on opacity { NumberAnimation { duration: motion.fast } }
-            Behavior on color { ColorAnimation { duration: motion.fast } }
         }
         Rectangle {
             id: thumb
             visible: !root.live
             x: Math.max(-width / 2, Math.min(rail.width - width / 2, rail.width * seek.ratio - width / 2))
             anchors.verticalCenter: rail.verticalCenter
-            width: seekMouse.pressed ? 13 : (seekMouse.containsMouse ? 12 : 9)
+            width: seekMouse.pressed ? 13 : (seekMouse.containsMouse ? 11 : 8)
             height: width
             radius: width / 2
             color: "#ffffff"
             Behavior on width { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             Rectangle {
                 anchors.centerIn: parent
-                width: parent.width + 14
+                width: parent.width + (seekMouse.pressed ? 14 : 12)
                 height: width
                 radius: width / 2
                 color: "#2effffff"
-                opacity: seekMouse.pressed ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: motion.fast } }
+                // 悬停时给一圈很淡的光晕，按住时加重，代替原先只有按下才出现的突然一亮；
+                // 1.2.2：光晕强弱跟随全页统一的沉浸光感强度。
+                opacity: Math.min(1, (seekMouse.pressed ? 1 : (seekMouse.containsMouse ? 0.5 : 0)) * (0.45 + 0.75 * root.lightIntensity))
+                Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             }
         }
         Label {
@@ -440,7 +511,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             y: 0
             text: qsTr("● 直播中")
-            color: "#e8384f"
+            color: style.accent
             font: root.hmFont(12, Theme.mediumWeight)
         }
         Label {
@@ -450,8 +521,8 @@ Item {
             text: root.time(root.shownSecond * 1000)
             // 5.8.4：拖动时左侧时间就是"你要落到哪儿"，直接提成纯白加粗，
             // 和拇指上的气泡一起充当落点反馈；松手后自动退回常态。
-            color: seekMouse.pressed ? "#ffffff" : (seek.hot ? "#e2d9dd" : "#cdc2c6")
-            font: root.hmFont(12, seekMouse.pressed ? Theme.semiboldWeight : Theme.regularWeight)
+            color: seekMouse.pressed ? "#ffffff" : (seek.hot ? style.textSecondary : style.timeLabel)
+            font: root.hmFont(12, seekMouse.pressed ? Theme.semiboldWeight : Theme.regularWeight, true)
             // 5.9.3：拖动时这两枚时间标签整体让位给落点气泡（原来气泡压在它们身上，
             // 一拖就是时间和气泡叠字）。只做淡出，不参与布局，松手立刻回来。
             opacity: seekMouse.pressed ? 0 : 1
@@ -463,8 +534,8 @@ Item {
             anchors.top: parent.top
             anchors.topMargin: 17
             text: root.live ? qsTr("直播") : root.time(seek.duration)
-            color: "#cdc2c6"
-            font: root.hmFont(12, Theme.regularWeight)
+            color: style.timeLabel
+            font: root.hmFont(12, Theme.regularWeight, true)
             opacity: seekMouse.pressed ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
         }
@@ -475,10 +546,15 @@ Item {
             readonly property real lyricWidth: previewLyricLabel.visible ? Math.min(previewLyricLabel.implicitWidth, maxTextWidth) : 0
             width: Math.min(seek.width - 4, Math.max(previewTime.implicitWidth, lyricWidth) + 20)
             height: previewLyricLabel.visible ? 42 : 24
-            radius: 12
-            color: "#e61b1719"
+            radius: style.radiusBubble
+            // 磨砂质感：顶部略亮、底部略沉，配一圈更清晰的细描边（与音量/队列面板同一套浮层 token）。
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: style.bubbleFrom }
+                GradientStop { position: 0.55; color: style.bubbleMid }
+                GradientStop { position: 1.0; color: style.bubbleTo }
+            }
             border.width: 1
-            border.color: "#24ffffff"
+            border.color: style.bubbleBorder
             y: -height - 2
             x: Math.max(2, Math.min(seek.width - width - 2, seek.previewAnchorX - width / 2))
             opacity: seek.previewVisible ? 1 : 0
@@ -489,7 +565,7 @@ Item {
                 anchors.topMargin: 2
                 anchors.bottomMargin: -2
                 radius: parent.radius
-                color: "#26000000"
+                color: style.shadow
                 z: -1
             }
             Column {
@@ -499,7 +575,7 @@ Item {
                     id: previewTime
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: root.time(seek.previewMs) + " / " + root.time(seek.duration)
-                    color: "#ffffff"
+                    color: style.textStrong
                     font: root.hmFont(11, Theme.semiboldWeight)
                 }
                 Label {
@@ -508,7 +584,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: Math.min(implicitWidth, 240)
                     text: seek.previewLyric
-                    color: "#d9ffffff"
+                    color: style.textSecondary
                     font: root.hmFont(11, Theme.regularWeight)
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
@@ -533,10 +609,20 @@ Item {
                 root.shownPosition = snapped
                 root.dragTarget = snapped
             }
-            onPressed: mouse => positionAt(mouse.x)
+            onPressed: mouse => {
+                root.dragStartPosition = root.shownPosition
+                root.dragRevision = root.playerReady && root.player.revision !== undefined ? String(root.player.revision) : ""
+                positionAt(mouse.x)
+            }
             onPositionChanged: mouse => { if (pressed) positionAt(mouse.x) }
             onReleased: root.commitSeek()
-            onCanceled: root.commitSeek()
+            onCanceled: {
+                root.pendingSeek = -1
+                root.dragRevision = ""
+                root.shownPosition = root.dragStartPosition
+                root.dragTarget = root.dragStartPosition
+                root.refresh()
+            }
         }
         // 滚轮微调：悬停在进度条上滚动即可 ±5 秒，不必按住拖动。
         // 拖动过程中不接管滚轮，避免和指针位置打架。
@@ -571,19 +657,25 @@ Item {
                 readonly property int mode: root.playerReady && root.player.snapshot ? Number(root.player.snapshot.playMode || 0) : 0
                 readonly property string modeLabel: mode === 1 ? qsTr("单曲循环") : mode === 2 ? qsTr("随机播放") : mode === 3 ? qsTr("顺序播放") : qsTr("列表循环")
                 Accessible.name: modeButton.modeLabel
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: root.runCommand("mode", { value: (modeButton.mode + 1) % 4 })
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
                     color: modeHover.pressed ? ink.firm : (modeHover.containsMouse ? ink.soft : "transparent")
                     Behavior on color { ColorAnimation { duration: motion.fast } }
                 }
-                IconGlyph {
+                // 直接复用宿主播放模式图标（与宿主播放选项列表同一套名字），不再自绘：
+                // 按之前的习惯把顺序播放与列表循环对调回来：顺序播放 = repeat（循环双箭头），
+                // 列表循环 = repeat-off，单曲循环 = repeat-once，随机播放 = arrows-shuffle。
+                EchoIcon {
                     anchors.centerIn: parent
                     width: root.smallGlyph
                     height: root.smallGlyph
+                    color: style.textPrimary
+                    name: modeButton.mode === 1 ? "repeat-once" : modeButton.mode === 2 ? "arrows-shuffle" : modeButton.mode === 3 ? "repeat" : "repeat-off"
                     visualScale: modeHover.pressed ? 0.95 : (modeHover.containsMouse ? 1.04 : 1)
                     Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-                    source: Qt.resolvedUrl(modeButton.mode === 1 ? "../assets/icon-single.svg" : modeButton.mode === 2 ? "../assets/icon-shuffle.svg" : modeButton.mode === 3 ? "../assets/icon-sequential.svg" : "../assets/icon-repeat.svg")
                 }
                 MouseArea {
                     id: modeHover
@@ -607,6 +699,8 @@ Item {
                 height: width
                 enabled: root.hasTrack
                 Accessible.name: qsTr("上一首")
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: if (previousButton.enabled) root.transport("previous")
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
@@ -645,6 +739,8 @@ Item {
                 enabled: root.hasTrack
                 readonly property bool playing: root.advancing
                 Accessible.name: playButton.playing ? qsTr("暂停") : qsTr("播放")
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: if (playButton.enabled) root.transport("toggle")
                 // 卵石本身就是实心白、三角/双杠在 SVG 里已画成深墨色，外圈不再加任何垫底或光晕：
                 // 卵石不是正圆，任何圆形底都会从边缘漏出一圈，反而显脏。
                 IconGlyph {
@@ -676,6 +772,8 @@ Item {
                 height: width
                 enabled: root.hasTrack
                 Accessible.name: qsTr("下一首")
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: if (nextButton.enabled) root.transport("next")
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
@@ -712,6 +810,8 @@ Item {
                 width: root.smallBox
                 height: width
                 Accessible.name: qsTr("播放队列")
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: root.queueRequested()
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
@@ -742,3 +842,4 @@ Item {
         }
     }
 }
+

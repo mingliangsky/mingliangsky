@@ -10,22 +10,30 @@ const themeDefaults = {
   coverAmbient: true,
   ambientStrength: 55,
   ambientMotion: true,
+  immersiveLight: true,
+  immersiveStrength: 60,
   brand: true
 };
 const skinDefaults = {
   glass: true,
   ambient: true,
   pulse: true,
-  lyricScale: 100,
+  lyricScale: 120,
   // 5.9.5：这两项设置面板里早就在写，但 defaults 里没声明，校验也不认 ——
   // 首次运行/重置时读回来是 undefined，只能靠各控件自己写 `!== false` 兜默认值。
-  lyricGap: 100,
+  // 1.2.2：默认字号 120%、行距 130%，换行更松、读着更接近华为音乐本体。
+  lyricGap: 130,
   // 副行颜色（翻译/罗马音）：宿主 lyrics 域没有副行字段，只能作为皮肤私有设置；
   // 空色 + 不跟封面 = 沿用宿主默认。
   lyricSecondaryColor: "",
   lyricSecondaryUseCover: false,
   wheel: true,
   keyboard: true,
+  // 1.2.2 特别版：封面倾斜/按压/扫光与光感专辑墙氛围背景，默认开启但可单独关闭。
+  coverTilt: true,
+  albumWall: true,
+  // 1.2.2：宿主液态玻璃背景（需要 graphics + backdropRead 授权；未授权时自动回退深色背景）。
+  liquidGlass: true,
   // 1.1.0 性能档位：auto=窗口失焦/最小化自动降载，smooth=保留实时频谱但停掉背景/封面/呼吸循环，saver=省电模式关闭实时频谱并降低时钟采样。
   performanceMode: "auto"
 };
@@ -45,12 +53,14 @@ function validateTheme(value) {
     (value.coverAmbient === undefined || bool(value.coverAmbient)) &&
     (value.ambientStrength === undefined || range(value.ambientStrength, 0, 100)) &&
     (value.ambientMotion === undefined || bool(value.ambientMotion)) &&
+    (value.immersiveLight === undefined || bool(value.immersiveLight)) &&
+    (value.immersiveStrength === undefined || range(value.immersiveStrength, 0, 100)) &&
     (value.brand === undefined || bool(value.brand));
 }
 function validateSkin(value) {
   if (!object(value)) return { errors: ["设置必须是对象"] };
   const errors = [];
-  for (const key of ["glass", "ambient", "pulse", "wheel", "keyboard"])
+  for (const key of ["glass", "ambient", "pulse", "wheel", "keyboard", "coverTilt", "albumWall", "liquidGlass"])
     if (value[key] !== undefined && !bool(value[key])) errors.push(key + " 必须是布尔值");
   if (value.lyricScale !== undefined && !range(value.lyricScale, 80, 150))
     errors.push("lyricScale 必须在 80..150 之间");
@@ -78,10 +88,16 @@ function colors(dark) {
     secondaryText: "#6d666b", border: "#e4dfe3", accent: "#e63329"
   };
 }
+// 迷你播放器不替换组件、不改图标：直接沿用宿主原生迷你窗（全部原生能力与图标），
+// 只通过主题的 mini 调色板把底色、文字层级与强调色换成华为这一套。
 function mini(dark) {
-  const c = colors(dark);
-  return { background: c.player, text: c.text, secondaryText: c.secondaryText,
-    card: c.card, border: c.border, accent: c.accent, accentText: "#ffffff" };
+  return dark ? {
+    background: "#1b1a1c", text: "#f5f3f4", secondaryText: "#a29ca1",
+    card: "#27262a", border: "#343236", accent: "#f04438", accentText: "#ffffff"
+  } : {
+    background: "#ffffff", text: "#1e1b1e", secondaryText: "#6d666b",
+    card: "#ffffff", border: "#e4dfe3", accent: "#e63329", accentText: "#ffffff"
+  };
 }
 function variant(dark) {
   return {
@@ -97,6 +113,16 @@ function variant(dark) {
     ] },
     material: { blurSigma: 38, backdropFillOpacity: dark ? 0.66 : 0.72 },
     surface: { floating: dark ? 0.8 : 0.86, dialog: 0.95 },
+    // 浮层调色板：宿主原生迷你窗展开歌词时，歌词区的 MiniLyricBackdrop 用 Theme.floating.elevated
+    // （快照里的 floating.background）做 84–95% 的底色；默认偏亮灰，会跟迷你窗顶部氛围底在 y=64
+    // 处出现明暗断层。这里压到和迷你氛围底同色系（深色 #1e1d1f / 浅色 #fbfafb），让歌词区与顶栏融为一体。
+    floating: dark ? {
+      background: "#1e1d1f", text: "#f5f3f4", secondaryText: "#a29ca1",
+      card: "#232226", border: "#3a373b", accent: "#f04438", accentText: "#ffffff"
+    } : {
+      background: "#fbfafb", text: "#1e1b1e", secondaryText: "#6d666b",
+      card: "#ffffff", border: "#e4dfe3", accent: "#e63329", accentText: "#ffffff"
+    },
     mini: mini(dark),
     pageTransition: { enabled: true, durationMs: 220, mode: "out-in", enterOpacity: 0, enterY: 6, leaveOpacity: 0, leaveY: -6 }
   };
@@ -108,7 +134,7 @@ const THEME_DEFINITION = {
   description: "华为红、通透玻璃与简洁字体层级。",
   type: "dynamic",
   defaultMode: "dark",
-  preview: "assets/preview.png",
+  preview: "assets/preview.jpg",
   light: variant(false),
   dark: variant(true),
   backgroundComponent: "qml/ThemeBackdrop.qml",
@@ -124,7 +150,7 @@ const SKIN_DEFINITION = {
   title: "华为音乐播放页",
   description: "平板双栏、透明玻璃、原生歌词与鹅卵石播放控件。",
   component: "qml/PlayerSkin.qml",
-  preview: "assets/preview.png",
+  preview: "assets/preview.jpg",
   titlebar: "host",
   tools: "host",
   settingsComponent: "qml/SkinSettings.qml",
@@ -222,7 +248,8 @@ function registerHostPermissions(ctx) {
   const requests = [
     ["sharing", "在宿主分享入口里同时提供复制链接与复制文字", function () { installShareHandler(ctx); }],
     ["navigation", "从播放页打开歌曲、歌手与专辑详情", null],
-    ["hostSettings", "同步宿主歌词位置、隐藏已播放等歌词设置", null]
+    ["hostSettings", "同步宿主歌词位置、隐藏已播放等歌词设置", null],
+    ["backdropRead", "读取宿主背景纹理，在宿主提供纹理时以液态玻璃材质渲染播放页背景", null]
   ];
   for (const item of requests) {
     const capability = item[0];
@@ -274,10 +301,26 @@ const UI_STYLE_RULES = [
   // 浮层（右键菜单、下拉、弹层）：华为这一代 PC 端弹层是 20 圆角。
   { id: "huawei.floating", selector: { role: "panel.floating" }, values: { radius: 20 }, priority: 60 },
   // 图标按钮：只影响悬停底色，给成极大值 → 悬停块变正圆，跟播放页的圆钮统一。
-  { id: "huawei.iconbutton", selector: { role: "control.iconButton" }, values: { radius: 999 }, priority: 60 }
+  { id: "huawei.iconbutton", selector: { role: "control.iconButton" }, values: { radius: 999 }, priority: 60 },
+  // 迷你播放器（宿主原生）：卡片自身只留形状（圆角 / 裁剪），把纯色底与描边让给下面的氛围底层
+  // （qml/MiniAmbient.qml 负责渐变、封面氛围罩染、华为红余光与发丝描边）。
+  { id: "huawei.miniPanel", selector: { role: "mini.panel", surface: "mini" }, values: { background: "#00000000", borderWidth: 0 }, priority: 60 }
 ];
 
 let styleHandles = [];
+let miniAmbientLease = null;
+
+// 迷你播放器氛围底：ui.parts 以 background 装饰层挂在 mini.panel 卡片上，
+// 宿主的原生控制条与歌词/队列面板照常画在上面，不改任何宿主组件与图标。
+function applyMiniAmbient(ui) {
+  const parts = hasApi(ui) ? ui.parts : null;
+  if (!hasMethod(parts, "contribute")) return;
+  miniAmbientLease = safeCall(parts, "contribute", [
+    "huawei.mini-ambient",
+    { role: "mini.panel", surface: "mini" },
+    { operation: "insert", position: "background", component: "qml/MiniAmbient.qml", priority: 40 }
+  ], "迷你播放器氛围底");
+}
 
 function applyUiStyleRules(ui) {
   const styles = hasApi(ui) ? ui.styles : null;
@@ -319,9 +362,26 @@ function activate(ctx) {
 
   // TODO(plugin-api): 当宿主后续开放主题注册句柄时，此分支会自动恢复；当前缺失仅跳过主题，不阻断插件激活。
   themeLease = safeCall(appearance, "registerTheme", [THEME_DEFINITION], "主题注册");
+  // 1.2.2：把主题级「沉浸光感」设置通过内部桥接给播放页皮肤（皮肤配置与主题配置作用域独立）。
+  if (themeLease && hasMethod(ctx, "registerCommand")) {
+    const lightBridge = safeCall(ctx, "registerCommand", ["huawei.theme-light", function () {
+      try {
+        const conf = themeLease.configuration || null;
+        const values = conf && object(conf.values) ? conf.values : {};
+        return {
+          immersiveLight: values.immersiveLight !== false,
+          immersiveStrength: typeof values.immersiveStrength === "number" ? values.immersiveStrength : 60
+        };
+      } catch (error) {
+        return { immersiveLight: true, immersiveStrength: 60 };
+      }
+    }], "主题光感桥注册");
+    if (lightBridge && typeof lightBridge.dispose === "function") bridgeHandles.push(lightBridge);
+  }
 
   // 主题注册成功之后再做样式规则，避免样式规则异常反过来影响主题进入主题中心。
   applyUiStyleRules(ui);
+  applyMiniAmbient(ui);
 
   // TODO(plugin-api): 当宿主后续开放播放页皮肤注册句柄时，此分支会自动恢复；当前缺失仅跳过皮肤，不回滚主题。
   skinLease = safeCall(lyricsPage, "registerSkin", [SKIN_DEFINITION], "播放页皮肤注册");
@@ -330,9 +390,12 @@ function activate(ctx) {
   // 刚切换安装来源那一次，皮肤注册可能还没提交完，1.2s 后再补看一次，避免偶发不生效。
   if (skinLease) {
     ensureSkinSelection(appearanceApi);
-    safeCall(ctx, "setTimer", ["huawei.skin-heal", 1200, false, function () {
+    // 一次性的补检定时器也收进句柄表：插件若在这 1.2s 内被停用/卸载，随 deactivate 一起撤掉，
+    // 不会在停用之后还去调用宿主的 useSkin。
+    const healTimer = safeCall(ctx, "setTimer", ["huawei.skin-heal", 1200, false, function () {
       ensureSkinSelection(appearanceApi);
     }], "皮肤自愈补检");
+    if (healTimer && typeof healTimer.dispose === "function") bridgeHandles.push(healTimer);
   }
 }
 
@@ -342,6 +405,8 @@ function deactivate() {
   for (const handle of styleHandles)
     if (handle && typeof handle.dispose === "function") handle.dispose();
   styleHandles = [];
+  if (miniAmbientLease && typeof miniAmbientLease.dispose === "function") miniAmbientLease.dispose();
+  miniAmbientLease = null;
   for (const handle of bridgeHandles)
     if (handle && typeof handle.dispose === "function") handle.dispose();
   bridgeHandles = [];

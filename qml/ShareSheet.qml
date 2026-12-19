@@ -11,6 +11,11 @@ import EchoMusic.PluginSdk
 // 播放页不再自带分享按钮，全页只有宿主工具列这一个分享入口。
 Item {
     id: root
+    // 1.2.2：动效与样式 token 和其他插件浮层共用。
+    HmMotion { id: motion }
+    HmStyle { id: style }
+    // 悬停/按下墨色，见 HmInk.qml；与播放页、队列、设置面板同一套。
+    HmInk { id: ink }
     required property EchoPluginContext plugin
     required property EchoPluginDialog dialog
 
@@ -28,13 +33,13 @@ Item {
     readonly property bool dark: root.plugin && root.plugin.dark === true
     readonly property var livePlayer: root.plugin ? root.plugin.player : null
 
-    readonly property color fg: root.dark ? "#f7f3f4" : "#211d20"
-    readonly property color sub: root.dark ? "#cfc5cb" : "#746d72"
-    readonly property color faint: root.dark ? "#8d858a" : "#8d858a"
-    readonly property string accentRed: "#f04438"
+    readonly property color fg: root.dark ? style.textPrimary : "#211d20"
+    readonly property color sub: root.dark ? style.textSecondary : "#746d72"
+    readonly property color faint: style.textFaint
+    readonly property color accentRed: style.accent
 
-    function hmFont(pixelSize, weight) {
-        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    function hmFont(pixelSize, weight, tabular) {
+        return style.hmFont(pixelSize, weight, tabular)
     }
 
     // 宿主 coverUrl 是酷狗 240px 缩略图；分享卡封面 304 逻辑像素（导出图更大），
@@ -537,6 +542,9 @@ Item {
             anchors.topMargin: 15
             text: root.songTitle
             color: root.fg
+            // 歌名很长时最多两行，避免单行直接截掉关键信息；下方歌手/专辑跟随实际行高顺延。
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            maximumLineCount: 2
             elide: Text.ElideRight
             font: root.hmFont(19, Theme.semiboldWeight)
         }
@@ -633,12 +641,13 @@ Item {
                         readonly property bool selected: root.cardTemplate === modelData.value
                         width: 82
                         height: 26
-                        radius: 13
-                        color: templateHover.pressed ? "#33ffffff"
-                             : (selected ? "#33f04438" : (templateHover.containsMouse ? "#22ffffff" : "#16ffffff"))
+                        radius: style.radiusPill
+                        // 模板胶囊：静息 surfaceChip、悬停 wellHot、按下 firm，和设置面板的性能胶囊同一档。
+                        color: templateHover.pressed ? ink.firm
+                             : (selected ? style.accentSelection : (templateHover.containsMouse ? ink.wellHot : style.surfaceChip))
                         border.width: selected ? 1 : 0
-                        border.color: "#66f04438"
-                        Behavior on color { ColorAnimation { duration: 130 } }
+                        border.color: style.accentBorder
+                        Behavior on color { ColorAnimation { duration: motion.fast } }
                         Label {
                             anchors.centerIn: parent
                             text: templateChip.modelData.label
@@ -665,9 +674,9 @@ Item {
                     id: linkButton
                     width: 150
                     height: 40
-                    radius: 20
-                    color: linkHover.containsMouse ? "#f65b50" : root.accentRed
-                    Behavior on color { ColorAnimation { duration: 140 } }
+                    radius: style.radiusSheet
+                    color: linkHover.containsMouse ? style.accentHover : style.accent
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
                     Label {
                         anchors.centerIn: parent
                         text: qsTr("复制链接")
@@ -687,11 +696,12 @@ Item {
                     id: textButton
                     width: 150
                     height: 40
-                    radius: 20
-                    color: textHover.containsMouse ? (root.dark ? "#24ffffff" : "#14000000") : (root.dark ? "#14ffffff" : "#0a000000")
+                    radius: style.radiusSheet
+                    // 深色下走统一墨色，浅色仍用黑墨（HmInk 只定义白墨）。
+                    color: textHover.containsMouse ? (root.dark ? ink.wellHot : "#14000000") : (root.dark ? ink.well : "#0a000000")
                     border.width: 1
-                    border.color: root.dark ? "#26ffffff" : "#12000000"
-                    Behavior on color { ColorAnimation { duration: 140 } }
+                    border.color: root.dark ? style.panelBorderStrong : "#12000000"
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
                     Label {
                         anchors.centerIn: parent
                         text: qsTr("复制文字")
@@ -713,11 +723,11 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 310
                 height: 40
-                radius: 20
-                color: imageHover.containsMouse ? (root.dark ? "#24ffffff" : "#14000000") : (root.dark ? "#14ffffff" : "#0a000000")
+                radius: style.radiusSheet
+                color: imageHover.containsMouse ? (root.dark ? ink.wellHot : "#14000000") : (root.dark ? ink.well : "#0a000000")
                 border.width: 1
-                border.color: root.dark ? "#26ffffff" : "#12000000"
-                Behavior on color { ColorAnimation { duration: 140 } }
+                border.color: root.dark ? style.panelBorderStrong : "#12000000"
+                Behavior on color { ColorAnimation { duration: motion.fast } }
                 Label {
                     anchors.centerIn: parent
                     text: root.busy ? qsTr("生成中…") : qsTr("复制分享卡")

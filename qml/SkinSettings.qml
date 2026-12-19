@@ -8,6 +8,11 @@ import EchoMusic.Theme
 
 ColumnLayout {
     id: root
+    // 1.2.2：插件自绘的预览卡、性能胶囊、色块描边统一走 HmStyle / HmInk / HmMotion。
+    // 三者在 layout 里 visible=false，ColumnLayout 不计入排布，不会多出空隙。
+    HmStyle { id: style }
+    HmInk { id: ink }
+    HmMotion { id: motion }
     required property AppearanceConfiguration configuration
     property EchoPluginContext plugin: null
     property EchoPluginViewContext page: null
@@ -72,6 +77,15 @@ ColumnLayout {
         } catch (error) {}
     }
 
+    // 宿主原生播放页的歌词字号取 lyrics 域的 fontScale（0.7–1.4，宿主设置里没有入口），
+    // 本皮肤调字号时一起写过去，避免宿主原生页与插件页字号不一致。
+    function syncHostLyricFont(percent) {
+        const want = Math.max(0.7, Math.min(1.4, (typeof percent === "number" ? percent : 120) / 100));
+        const current = root.hostLyrics && typeof root.hostLyrics.fontScale === "number" ? root.hostLyrics.fontScale : null;
+        if (current !== null && Math.abs(current - want) < 0.011) return;
+        root.updateHostLyrics({ fontScale: want });
+    }
+
     readonly property real hostAlignPosition: (root.hostLyrics && typeof root.hostLyrics.alignPosition === "number")
         ? Math.max(0, Math.min(1, root.hostLyrics.alignPosition)) : 0.30
     readonly property bool hostHidePassed: root.hostLyrics && root.hostLyrics.hidePassedLines === true
@@ -97,8 +111,8 @@ ColumnLayout {
 
     readonly property color playedResolved: root.resolveLook("textColor", "useCoverColor", "playedColor", "followCoverColor", "#ffffff")
     readonly property color unplayedResolved: root.resolveLook("unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor", "#e6d8d0d5")
-    readonly property real previewScale: Math.max(0.8, Math.min(1.5, (typeof root.values.lyricScale === "number" ? root.values.lyricScale : 100) / 100))
-    readonly property real previewGap: Math.max(0.4, Math.min(2.0, (typeof root.values.lyricGap === "number" ? root.values.lyricGap : 100) / 100))
+    readonly property real previewScale: Math.max(0.8, Math.min(1.5, (typeof root.values.lyricScale === "number" ? root.values.lyricScale : 120) / 100))
+    readonly property real previewGap: Math.max(0.4, Math.min(2.0, (typeof root.values.lyricGap === "number" ? root.values.lyricGap : 130) / 100))
     readonly property string performanceMode: {
         const v = String(root.values.performanceMode || "auto")
         return (v === "smooth" || v === "saver") ? v : "auto"
@@ -150,10 +164,10 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 148
-        radius: 14
-        color: "#14ffffff"
+        radius: style.radiusCard
+        color: ink.soft
         border.width: 1
-        border.color: "#1fffffff"
+        border.color: style.panelBorder
         clip: true
         Label {
             x: 12
@@ -216,9 +230,20 @@ ColumnLayout {
             id: lyricSlider
             Layout.preferredWidth: 160
             from: 80; to: 150; stepSize: 5
-            value: typeof root.values.lyricScale === "number" ? root.values.lyricScale : 100
             onValueChanged: if (pressed) root.patch({ lyricScale: Math.round(value) })
-            onPressedChanged: if (!pressed) root.patch({ lyricScale: Math.round(value) })
+            // 松手时除了写皮肤配置，也把宿主 lyrics 域的 fontScale 一起对齐（宿主原生播放页读它）。
+            onPressedChanged: if (!pressed) {
+                root.patch({ lyricScale: Math.round(value) })
+                root.syncHostLyricFont(Math.round(value))
+            }
+        }
+        // 用 Binding 而不是直接写 value:，这样用户拖过滑块后绑定不会永久断开，
+        // 外部恢复默认设置时仍能立即回弹到新值；按住拖动期间不抢指针。
+        Binding {
+            target: lyricSlider
+            property: "value"
+            value: typeof root.values.lyricScale === "number" ? root.values.lyricScale : 120
+            when: !lyricSlider.pressed
         }
         Label { text: Math.round(lyricSlider.value) + "%"; color: Theme.floatingSecondaryText; font: Theme.font(12, Theme.regularWeight) }
     }
@@ -229,10 +254,15 @@ ColumnLayout {
             id: gapSlider
             Layout.preferredWidth: 160
             from: 40; to: 200; stepSize: 5
-            value: typeof root.values.lyricGap === "number" ? root.values.lyricGap : 100
             // 拖动过程中就实时写入，松手再落一次终值 —— 调的时候马上能看到行距变化。
             onValueChanged: if (pressed) root.patch({ lyricGap: Math.round(value) })
             onPressedChanged: if (!pressed) root.patch({ lyricGap: Math.round(value) })
+        }
+        Binding {
+            target: gapSlider
+            property: "value"
+            value: typeof root.values.lyricGap === "number" ? root.values.lyricGap : 130
+            when: !gapSlider.pressed
         }
         Label { text: Math.round(gapSlider.value) + "%"; color: Theme.floatingSecondaryText; font: Theme.font(12, Theme.regularWeight) }
     }
@@ -243,8 +273,13 @@ ColumnLayout {
             id: alignSlider
             Layout.preferredWidth: 160
             from: 0; to: 100; stepSize: 5
-            value: Math.round(root.hostAlignPosition * 100)
             onPressedChanged: if (!pressed) root.updateHostLyrics({ alignPosition: Math.round(value) / 100 })
+        }
+        Binding {
+            target: alignSlider
+            property: "value"
+            value: Math.round(root.hostAlignPosition * 100)
+            when: !alignSlider.pressed
         }
         Label {
             Layout.preferredWidth: 52
@@ -438,16 +473,17 @@ ColumnLayout {
                     readonly property bool selected: root.performanceMode === modelData.value
                     width: 54
                     height: 28
-                    radius: 9
-                    color: perfHover.pressed ? "#33ffffff"
-                         : (selected ? "#33f04438" : (perfHover.containsMouse ? "#22ffffff" : "#18ffffff"))
+                    radius: style.radiusTooltip
+                    // 未选中胶囊：静息用 surfaceChip 保底、悬停用 wellHot，和分享面板的模板胶囊同一档。
+                    color: perfHover.pressed ? ink.firm
+                         : (selected ? style.accentSelection : (perfHover.containsMouse ? ink.wellHot : style.surfaceChip))
                     border.width: selected ? 1 : 0
-                    border.color: "#66f04438"
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    border.color: style.accentBorder
+                    Behavior on color { ColorAnimation { duration: motion.fast } }
                     Label {
                         anchors.centerIn: parent
                         text: perfChip.modelData.label
-                        color: perfChip.selected ? "#ffffff" : "#cfc9cd"
+                        color: perfChip.selected ? style.textStrong : style.textSecondary
                         font: Theme.font(12, perfChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
                     }
                     MouseArea {
@@ -495,6 +531,28 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
+        Label { Layout.fillWidth: true; text: qsTr("封面倾斜与按压"); color: Theme.floatingText; font: Theme.font(13, Theme.regularWeight) }
+        EchoSwitch { checked: root.values.coverTilt !== false; onToggled: root.patch({ coverTilt: checked }) }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Label { Layout.fillWidth: true; text: qsTr("光感专辑墙背景"); color: Theme.floatingText; font: Theme.font(13, Theme.regularWeight) }
+        EchoSwitch { checked: root.values.albumWall !== false; onToggled: root.patch({ albumWall: checked }) }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Label { Layout.fillWidth: true; text: qsTr("液态玻璃背景"); color: Theme.floatingText; font: Theme.font(13, Theme.regularWeight) }
+        EchoSwitch { checked: root.values.liquidGlass !== false; onToggled: root.patch({ liquidGlass: checked }) }
+    }
+    Label {
+        Layout.fillWidth: true
+        text: qsTr("开启后专辑墙与封面氛围以更通透的层次透出；宿主提供背景纹理时叠加真实液态玻璃折射，首次使用会一并请求「背景读取」授权。未授权或省电档自动回退深色背景。")
+        wrapMode: Text.WordWrap
+        color: Theme.floatingSecondaryText
+        font: Theme.font(11, Theme.regularWeight)
+    }
+    RowLayout {
+        Layout.fillWidth: true
         Label { Layout.fillWidth: true; text: qsTr("播放呼吸光晕"); color: Theme.floatingText; font: Theme.font(13, Theme.regularWeight) }
         EchoSwitch { checked: root.values.pulse !== false; onToggled: root.patch({ pulse: checked }) }
     }
@@ -510,7 +568,7 @@ ColumnLayout {
     }
     Label {
         Layout.fillWidth: true
-        text: qsTr("歌词位置、隐藏已播放和字色与宿主歌词设置同步；副行颜色为本皮肤单独设置。")
+        text: qsTr("歌词位置、隐藏已播放和字色与宿主歌词设置同步；副行颜色为本皮肤单独设置。点击播放页封面可进入封面聚焦。")
         wrapMode: Text.WordWrap
         color: Theme.floatingSecondaryText
         font: Theme.font(12, Theme.regularWeight)

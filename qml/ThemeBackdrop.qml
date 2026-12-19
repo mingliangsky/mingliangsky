@@ -6,6 +6,8 @@ import EchoMusic.Theme
 
 Item {
     id: root
+    // 1.2.2：环境色与光晕过渡统一走动效 token。
+    HmMotion { id: motion }
     property EchoPluginContext plugin: null
     property EchoPluginViewContext page: null
     property AppearanceConfiguration configuration: null
@@ -40,19 +42,31 @@ Item {
     // 氛围强度在 12~100 之间对像素几乎没有影响。退出主题时都还原用户原本的设置。
     property real _prevAtmosphere: -1
     property bool _prevCoverAtmosphere: true
+    // 只在真的由本实例改写时才接管还原，避免多实例或用户中途改设置时被旧快照盖回去。
+    property bool _appliedAtmosphere: false
+    property bool _appliedCoverAtmosphere: false
     Component.onCompleted: {
         if (!Theme.store || Theme.store.atmosphereStrength === undefined)
             return
         _prevAtmosphere = Theme.store.atmosphereStrength
         _prevCoverAtmosphere = Theme.store.coverAtmosphere
-        Theme.store.atmosphereStrength = 12
-        Theme.store.coverAtmosphere = false
+        if (Theme.store.atmosphereStrength !== 12) {
+            Theme.store.atmosphereStrength = 12
+            _appliedAtmosphere = true
+        }
+        if (Theme.store.coverAtmosphere !== false) {
+            Theme.store.coverAtmosphere = false
+            _appliedCoverAtmosphere = true
+        }
     }
     Component.onDestruction: {
-        if (_prevAtmosphere < 0 || !Theme.store)
+        if (!Theme.store)
             return
-        Theme.store.atmosphereStrength = _prevAtmosphere
-        Theme.store.coverAtmosphere = _prevCoverAtmosphere
+        // 还原前再确认当前值仍是主题写入的那一档，别覆盖用户在别处刚调好的设置。
+        if (_appliedAtmosphere && Theme.store.atmosphereStrength === 12)
+            Theme.store.atmosphereStrength = _prevAtmosphere
+        if (_appliedCoverAtmosphere && Theme.store.coverAtmosphere === false)
+            Theme.store.coverAtmosphere = _prevCoverAtmosphere
     }
 
     // 整页底色：三段轻微渐变，顶部略亮、底部收深，给内容留出层次但不过分明暗割裂。
@@ -87,7 +101,7 @@ Item {
         opacity: root.ambient
             ? (root.dark ? 0.03 + root.ambientStrength * 0.12 : 0.012 + root.ambientStrength * 0.058)
             : 0
-        Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
         Image {
             anchors.fill: parent
             source: root.coverSource
@@ -118,7 +132,7 @@ Item {
         height: width
         opacity: root.glow * (root.dark ? 0.075 : 0.032)
         visible: opacity > 0.001
-        Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
         Image {
             anchors.centerIn: parent
             width: parent.width * 1.34

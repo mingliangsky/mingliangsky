@@ -12,6 +12,8 @@ Item {
     HmMotion { id: motion }
     // 悬停/按下墨色，见 HmInk.qml。
     HmInk { id: ink }
+    // 1.2.2：强调色、浮层材质、圆角与字体统一走 HmStyle。
+    HmStyle { id: style }
 
     // 头部按钮的向下提示气泡：宿主 EchoToolTip 只能优先在锚点上方弹出，
     // 放在头部会盖住标题行，这里用面板内自绘气泡固定在按钮下方。
@@ -22,14 +24,15 @@ Item {
         property bool shown: false
         width: tipLabel.implicitWidth + 20
         height: 28
-        radius: 7
-        color: "#2b282c"
+        radius: 9
+        // 与 HmStyle.tooltipFill / bubbleBorder / radiusTooltip 同值（内联组件不直接依赖外层 id）。
+        color: style.tooltipFill
         border.width: 1
-        border.color: "#33ffffff"
+        border.color: style.bubbleBorder
         z: 100
         visible: shown
         opacity: shown ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 110 } }
+        Behavior on opacity { enabled: !Theme.store || Theme.store.motionEnabled !== false; NumberAnimation { duration: 120 } }
         onTriggerChanged: if (!trigger) shown = false
         Timer {
             interval: 420
@@ -42,14 +45,14 @@ Item {
             id: tipLabel
             anchors.centerIn: parent
             text: tipBox.text
-            color: "#f4efef"
+            color: style.textPrimary
             font: Qt.font({ family: "HarmonyOS Sans SC", pixelSize: 12, weight: 400 })
         }
     }
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
-    function hmFont(pixelSize, weight) {
-        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+    function hmFont(pixelSize, weight, tabular) {
+        return style.hmFont(pixelSize, weight, tabular)
     }
     required property var player
     property var playlist: null
@@ -94,6 +97,9 @@ Item {
     readonly property string currentTitle: playerReady && player.title ? String(player.title) : ""
     readonly property string currentArtist: playerReady && player.artist ? String(player.artist) : ""
     readonly property bool playing: playerReady && player.playing === true
+    // 宿主切歌/缓冲中（player.loading）：当前行播放键换成旋转弧线，和宿主队列行的 loading 态同义。
+    readonly property bool loading: playerReady && player.loading === true
+    readonly property bool motionAllowed: !Theme.store || Theme.store.motionEnabled !== false
 
     // 队列模型变化时强制刷新行数据与当前曲目定位。
     property int queueVersion: 0
@@ -238,6 +244,12 @@ Item {
         root.searchOpen = false
         root.followCurrent = true
         root.previewKey = target.active ? "" : target.key
+    }
+    // 给 PlayerSkin 键盘用：队列面板开着时 ←/→ 切换预览队列（宿主队列抽屉同款）。
+    function stepPreview(delta) {
+        if (!root.visible || !root.canStepQueue(delta)) return false
+        root.stepQueue(delta)
+        return true
     }
     function beginDrag(index, rootY) {
         if (root.dragBusy || root.searchActive || index < 0 || index >= root.viewRows.length) return
@@ -543,35 +555,66 @@ Item {
     }
     function playRow(index, current) {
         if (root.previewingOther) {
-            if (!root.playlistReady || !root.viewKey.length) return
+            if (!root.playlistReady || !root.viewKey.length) {
+                root.showToast(qsTr("队列暂时不可用，请重试"), "warning")
+                return
+            }
             try {
                 const operation = root.playlist.play(root.viewKey, index)
                 root.notifyOperation(operation, "")
-            } catch (error) { console.warn("[huawei-music] 切换队列播放暂不可用：", error && error.message ? error.message : error) }
+            } catch (error) {
+                console.warn("[huawei-music] 切换队列播放暂不可用：", error && error.message ? error.message : error)
+                root.showToast(qsTr("切换播放失败，请重试"), "warning")
+            }
             return
         }
-        if (!root.playerReady) return;
+        if (!root.playerReady) {
+            root.showToast(qsTr("播放器暂时不可用，请稍后再试"), "warning")
+            return;
+        }
         if (current) {
             if (typeof root.player.toggle === "function") {
-                try { root.player.toggle() } catch (error) { console.warn("[huawei-music] 播放/暂停暂不可用：", error && error.message ? error.message : error); }
+                try { root.player.toggle() } catch (error) {
+                    console.warn("[huawei-music] 播放/暂停暂不可用：", error && error.message ? error.message : error);
+                    root.showToast(qsTr("播放/暂停没有生效，请重试"), "warning")
+                }
+            } else {
+                root.showToast(qsTr("播放器暂时不可用，请稍后再试"), "warning")
             }
             return;
         }
         if (typeof root.player.playIndex === "function") {
-            try { root.player.playIndex(index) } catch (error) { console.warn("[huawei-music] 切歌暂不可用：", error && error.message ? error.message : error); }
+            try { root.player.playIndex(index) } catch (error) {
+                console.warn("[huawei-music] 切歌暂不可用：", error && error.message ? error.message : error);
+                root.showToast(qsTr("切歌失败，请重试"), "warning")
+            }
+        } else {
+            root.showToast(qsTr("播放器暂时不可用，请稍后再试"), "warning")
         }
     }
     function removeRow(index) {
         if (root.previewingOther) {
-            if (!root.playlistReady || !root.viewEntry) return
+            if (!root.playlistReady || !root.viewEntry) {
+                root.showToast(qsTr("队列暂时不可用，请重试"), "warning")
+                return
+            }
             try {
                 const operation = root.playlist.remove(root.viewKey, root.viewEntry.revision, index)
                 root.notifyOperation(operation, "")
-            } catch (error) { console.warn("[huawei-music] 移出队列暂不可用：", error && error.message ? error.message : error) }
+            } catch (error) {
+                console.warn("[huawei-music] 移出队列暂不可用：", error && error.message ? error.message : error)
+                root.showToast(qsTr("移出队列失败，请重试"), "warning")
+            }
             return
         }
-        if (!root.playerReady || typeof root.player.remove !== "function") return;
-        try { root.player.remove(index) } catch (error) { console.warn("[huawei-music] 队列删除暂不可用：", error && error.message ? error.message : error); }
+        if (!root.playerReady || typeof root.player.remove !== "function") {
+            root.showToast(qsTr("队列暂时不可用，请重试"), "warning")
+            return;
+        }
+        try { root.player.remove(index) } catch (error) {
+            console.warn("[huawei-music] 队列删除暂不可用：", error && error.message ? error.message : error);
+            root.showToast(qsTr("移出队列失败，请重试"), "warning")
+        }
     }
     function requestClear() {
         if (root.viewCount <= 0) return
@@ -582,17 +625,29 @@ Item {
         root.confirmClearOpen = false
         if (root.viewCount <= 0) return
         if (root.previewingOther) {
-            if (!root.playlistReady || !root.viewEntry) return
+            if (!root.playlistReady || !root.viewEntry) {
+                root.showToast(qsTr("队列暂时不可用，请重试"), "warning")
+                return
+            }
             const key = root.viewKey
             const revision = root.viewEntry.revision
             try {
                 const operation = root.playlist.clear(key, revision)
                 root.notifyOperation(operation, "")
-            } catch (error) { console.warn("[huawei-music] 清空队列暂不可用：", error && error.message ? error.message : error) }
+            } catch (error) {
+                console.warn("[huawei-music] 清空队列暂不可用：", error && error.message ? error.message : error)
+                root.showToast(qsTr("清空队列失败，请重试"), "warning")
+            }
             return
         }
-        if (!root.playerReady || typeof root.player.clear !== "function") return;
-        try { root.player.clear() } catch (error) { console.warn("[huawei-music] 清空队列暂不可用：", error && error.message ? error.message : error); }
+        if (!root.playerReady || typeof root.player.clear !== "function") {
+            root.showToast(qsTr("队列暂时不可用，请重试"), "warning")
+            return;
+        }
+        try { root.player.clear() } catch (error) {
+            console.warn("[huawei-music] 清空队列暂不可用：", error && error.message ? error.message : error);
+            root.showToast(qsTr("清空队列失败，请重试"), "warning")
+        }
     }
     function locateCurrent(center) {
         if (root.previewingOther || root.currentRow < 0) return;
@@ -672,6 +727,26 @@ Item {
         }
         return false
     }
+    // 队列内搜索：命中的歌名/歌手片段用华为红提亮；所有文本先转义，避免歌名里的 < > & 被当成富文本。
+    function highlightText(rawText) {
+        const raw = String(rawText || "")
+        const esc = function (s) {
+            return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        }
+        const needle = root.searchText.trim()
+        if (!needle.length) return esc(raw)
+        const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
+        let out = ""
+        let last = 0
+        let match = null
+        while ((match = pattern.exec(raw)) !== null) {
+            if (!match[0].length) break
+            out += esc(raw.slice(last, match.index))
+                + "<font color=\"#ff9d95\"><b>" + esc(match[0]) + "</b></font>"
+            last = match.index + match[0].length
+        }
+        return out + esc(raw.slice(last))
+    }
 
     width: 440
     height: 560
@@ -681,15 +756,16 @@ Item {
     // 所以「把深色块塞进 GlassPanel 里再给 z:-1」会盖掉渐变与 1px 边。
     Rectangle {
         anchors.fill: parent
-        radius: 22
-        color: Qt.rgba(0.055, 0.047, 0.064, 0.985)
+        radius: style.radiusSheet
+        color: style.panelFill
         border.width: 1
-        border.color: "#1cffffff"
+        border.color: style.panelBorder
     }
     GlassPanel {
         anchors.fill: parent
-        strength: root.glass ? 0.07 : 0
-        radius: 22
+        kind: "panel"
+        strength: root.glass ? style.glassStrength : 0
+        radius: style.radiusSheet
     }
     // 面板空白区自己吃掉点击，避免穿透到后面的「点遮罩关闭」层而把面板误关掉。
     MouseArea {
@@ -720,7 +796,7 @@ Item {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.previewingOther ? qsTr("预览") : qsTr("当前")
-                color: root.previewingOther ? "#f0b3ad" : "#a29ca1"
+                color: root.previewingOther ? "#f0b3ad" : style.textMuted
                 font: root.hmFont(12, Theme.mediumWeight)
             }
             Label {
@@ -731,7 +807,7 @@ Item {
                 anchors.rightMargin: headingSubtitle.visible ? 8 : 0
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.viewEntry && root.viewEntry.title.length ? root.viewEntry.title : qsTr("播放列表")
-                color: root.previewingOther ? "#f4eeee" : "#f8f5f6"
+                color: root.previewingOther ? "#f4eeee" : style.textStrong
                 font: root.hmFont(15, Theme.boldWeight)
                 elide: Text.ElideRight
                 maximumLineCount: 1
@@ -744,7 +820,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: !root.previewingOther && text.length > 0
                 text: root.currentRow >= 0 && root.viewCount > 0 ? qsTr("正在播放第 %1 首").arg(root.currentRow + 1) : ""
-                color: "#a29ca1"
+                color: style.textMuted
                 font: root.hmFont(11, Theme.regularWeight)
             }
         }
@@ -757,7 +833,7 @@ Item {
             width: 54
             height: 28
             text: root.searchActive ? qsTr("匹配 %1").arg(root.modelRows.length) : qsTr("%1 首").arg(root.viewCount)
-            color: "#a29ca1"
+            color: style.textMuted
             font: root.hmFont(11, Theme.mediumWeight)
             horizontalAlignment: Text.AlignLeft
             verticalAlignment: Text.AlignVCenter
@@ -785,7 +861,7 @@ Item {
                     Behavior on opacity { NumberAnimation { duration: motion.fast } }
                     Rectangle {
                         anchors.fill: parent
-                        radius: 8
+                        radius: style.radiusTooltip
                         color: switchHover.pressed ? ink.firm : (switchHover.containsMouse && switchButton.available ? ink.soft : "transparent")
                         Behavior on color { ColorAnimation { duration: motion.fast } }
                     }
@@ -838,7 +914,7 @@ Item {
                     // 透明度只作用在按钮底与图标上，提示气泡保持全亮。
                     Rectangle {
                         anchors.fill: parent
-                        radius: 9
+                        radius: style.radiusControl
                         opacity: actionButton.isActive ? 1 : 0.35
                         color: actionHover.pressed ? ink.firm
                                : ((actionHover.containsMouse || (actionButton.modelData.key === "add" && root.addMenuOpen)) ? ink.soft : "transparent")
@@ -898,7 +974,7 @@ Item {
             Accessible.name: qsTr("关闭")
             Rectangle {
                 anchors.fill: parent
-                radius: 9
+                radius: style.radiusControl
                 color: closeHover.pressed ? ink.firm : (closeHover.containsMouse ? ink.soft : "transparent")
                 Behavior on color { ColorAnimation { duration: motion.fast } }
             }
@@ -942,7 +1018,7 @@ Item {
             radius: 1
             width: root.previewCount ? (parent.width - (root.previewCount - 1) * 2) / root.previewCount : parent.width
             x: Math.max(0, root.previewIndex) * (width + 2)
-            color: "#f04438"
+            color: style.accent
             Behavior on x { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
         }
         Rectangle {
@@ -953,7 +1029,7 @@ Item {
             anchors.leftMargin: 16
             anchors.rightMargin: 16
             height: 1
-            color: "#12ffffff"
+            color: style.hairline
         }
     }
 
@@ -972,10 +1048,10 @@ Item {
             y: 4
             width: parent.width - 24
             height: 34
-            radius: 11
-            color: "#1cffffff"
+            radius: style.radiusBar
+            color: style.surfaceField
             border.width: 1
-            border.color: searchInput.activeFocus ? "#55f04438" : "#2affffff"
+            border.color: searchInput.activeFocus ? style.accentFocusBorder : style.panelBorderStrong
             Behavior on border.color { ColorAnimation { duration: motion.fast } }
 
             IconGlyph {
@@ -995,7 +1071,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: root.searchText.length === 0
                 text: qsTr("搜索歌名或歌手")
-                color: "#8f888d"
+                color: style.textFaint
                 font: root.hmFont(12, Theme.regularWeight)
             }
             TextInput {
@@ -1006,13 +1082,19 @@ Item {
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 height: 24
-                color: "#f4eff1"
-                selectionColor: "#66f04438"
+                color: style.textPrimary
+                selectionColor: style.accentBorder
                 selectedTextColor: "#ffffff"
                 font: root.hmFont(12, Theme.regularWeight)
                 clip: true
                 text: root.searchText
                 onTextEdited: root.searchText = text
+                // 搜索框失去焦点（点了列表里的歌、点了空白或面板正在退场）时，把键盘焦点还给播放页的
+                // 快捷键层；否则焦点悬空，空格 / ←/→ 会像失灵一样没有任何反应。
+                onActiveFocusChanged: {
+                    if (!activeFocus && root.searchOpen && root.visible && !root.closing)
+                        root.releaseSearchFocus()
+                }
                 Keys.onPressed: (event) => {
                     if (event.key === Qt.Key_Escape) {
                         root.dismissOverlay()
@@ -1030,7 +1112,7 @@ Item {
                 visible: root.searchText.length > 0
                 Rectangle {
                     anchors.fill: parent
-                    radius: 7
+                    radius: style.radiusTooltip
                     color: clearHover.pressed ? ink.firm : (clearHover.containsMouse ? ink.soft : "transparent")
                 }
                 IconGlyph {
@@ -1053,7 +1135,7 @@ Item {
         }
     }
 
-    // 预览其他队列时，头部下方保留一条「返回正在播放」入口，不打断当前播放。
+    // 预览其他队列时，头部下方保留一条「继续播放 <歌名>」入口（仿宿主预览工具栏，做成华为红胶囊），不打断当前播放。
     Item {
         id: previewSlot
         anchors.left: parent.left
@@ -1067,14 +1149,25 @@ Item {
             id: previewBar
             visible: root.previewingOther
             x: 12
-            y: 7
+            y: 6
             width: parent.width - 24
             height: 34
-            radius: 11
-            color: previewHover.pressed ? "#22ffffff" : (previewHover.containsMouse ? "#1bffffff" : "#12ffffff")
+            radius: style.radiusBar
+            // 主操作「继续播放」用华为红渐隐胶囊：悬停/按下逐档提亮，和面板里的次要墨色按钮拉开层级。
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop {
+                    position: 0.0
+                    color: previewHover.pressed ? style.accentPressedWash : (previewHover.containsMouse ? style.accentHoverWash : style.accentWash)
+                }
+                GradientStop {
+                    position: 1.0
+                    color: previewHover.pressed ? "#33f04438" : (previewHover.containsMouse ? "#26f04438" : "#14f04438")
+                }
+            }
             border.width: 1
-            border.color: "#1fffffff"
-            Behavior on color { ColorAnimation { duration: motion.fast } }
+            border.color: previewHover.containsMouse || previewHover.pressed ? style.accentBorder : style.accentBorderSoft
+            Behavior on border.color { ColorAnimation { duration: motion.fast } }
             IconGlyph {
                 id: previewIcon
                 x: 12
@@ -1082,17 +1175,26 @@ Item {
                 width: 11
                 height: 11
                 source: Qt.resolvedUrl("../assets/icon-play-fill.svg")
-                opacity: 0.88
+                opacity: 0.95
             }
             Label {
+                id: previewAction
                 anchors.left: previewIcon.right
-                anchors.leftMargin: 8
+                anchors.leftMargin: 7
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("继续播放")
+                color: "#ffffff"
+                font: root.hmFont(12, Theme.semiboldWeight)
+            }
+            Label {
+                anchors.left: previewAction.right
+                anchors.leftMargin: 6
                 anchors.right: previewArrow.left
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("返回正在播放 · %1").arg(root.currentTitle.length ? root.currentTitle : qsTr("当前歌曲"))
-                color: "#e7e1e4"
-                font: root.hmFont(11, Theme.mediumWeight)
+                text: root.currentTitle.length ? root.currentTitle : qsTr("当前歌曲")
+                color: style.accentSoftText
+                font: root.hmFont(12, Theme.mediumWeight)
                 elide: Text.ElideRight
                 maximumLineCount: 1
                 wrapMode: Text.NoWrap
@@ -1105,7 +1207,7 @@ Item {
                 width: 11
                 height: 11
                 source: Qt.resolvedUrl("../assets/icon-chevron-right.svg")
-                opacity: 0.6
+                opacity: 0.7
             }
             MouseArea {
                 id: previewHover
@@ -1168,6 +1270,12 @@ Item {
             readonly property bool current: !root.previewingOther && root.viewingActive && root.currentRow === row.queueIndex
             width: ListView.view.width
             height: 58
+            // 屏幕阅读器：整行读成「第 N 首 · 歌名 · 歌手」，激活即切换到这首。
+            readonly property string rowA11yName: qsTr("第 %1 首 %2 %3").arg(row.index + 1).arg(row.rowTitle).arg(row.rowArtist).trim()
+                + (row.current ? qsTr("，正在播放") : "")
+            Accessible.name: row.rowA11yName
+            Accessible.role: Accessible.ListItem
+            Accessible.onPressAction: root.playRow(row.queueIndex, row.current)
             opacity: root.dragActive && root.dragFrom === row.index ? 0.18 : 1
             Behavior on opacity { NumberAnimation { duration: motion.fast } }
 
@@ -1177,10 +1285,10 @@ Item {
                 anchors.fill: parent
                 anchors.leftMargin: 2
                 anchors.rightMargin: 4
-                radius: 12
+                radius: style.radiusCard
                 color: row.current ? ink.rowOn : (rowHover.hovered ? ink.soft : "transparent")
                 border.width: row.current ? 1 : 0
-                border.color: "#30f04438"
+                border.color: style.accentBorderSoft
                 Behavior on color { ColorAnimation { duration: motion.fast } }
             }
             // 正在播的那行左侧一道华为红细条，和旧面板保持同一识别语言。
@@ -1191,7 +1299,7 @@ Item {
                 width: 3
                 height: 18
                 radius: 1.5
-                color: "#f04438"
+                color: style.accent
                 opacity: row.current ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: motion.fast } }
             }
@@ -1215,16 +1323,46 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     radius: 14
-                    color: row.current ? "#26f04438" : (leadHover.pressed ? ink.firm : (leadHover.containsMouse ? ink.wellHot : ink.well))
+                    color: row.current ? style.accentWash : (leadHover.pressed ? ink.firm : (leadHover.containsMouse ? ink.wellHot : ink.well))
                     border.width: row.current ? 1 : 0
-                    border.color: "#3df04438"
+                    border.color: style.accentBorderSoft
                     Behavior on color { ColorAnimation { duration: motion.fast } }
                 }
                 IconGlyph {
                     anchors.centerIn: parent
+                    visible: !(row.current && root.loading)
                     width: 13
                     height: 13
                     source: Qt.resolvedUrl(row.current && root.playing ? "../assets/icon-pause-fill.svg" : "../assets/icon-play-fill.svg")
+                }
+                // 正在切歌/缓冲（宿主 player.loading）：当前行播放键换成旋转弧线（减少动效时停成静止弧）。
+                Item {
+                    id: loadingSpinner
+                    visible: row.current && root.loading
+                    anchors.centerIn: parent
+                    width: 14
+                    height: 14
+                    Canvas {
+                        anchors.fill: parent
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.reset()
+                            ctx.strokeStyle = "#ffffff"
+                            ctx.lineWidth = 1.6
+                            ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.arc(width / 2, height / 2, 5, -Math.PI * 0.5, Math.PI * 0.85)
+                            ctx.stroke()
+                        }
+                    }
+                    RotationAnimator {
+                        target: loadingSpinner
+                        from: 0
+                        to: 360
+                        duration: 900
+                        loops: Animation.Infinite
+                        running: loadingSpinner.visible && root.motionAllowed
+                    }
                 }
                 MouseArea {
                     id: leadHover
@@ -1239,7 +1377,7 @@ Item {
                 anchors.horizontalCenter: leadButton.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.queueIndex + 1
-                color: "#9f999e"
+                color: style.textMuted
                 font: root.hmFont(12, Theme.mediumWeight)
             }
 
@@ -1263,7 +1401,8 @@ Item {
                 spacing: 2
                 Label {
                     width: parent.width
-                    text: row.rowTitle
+                    text: root.highlightText(row.rowTitle)
+                    textFormat: Text.RichText
                     color: row.current ? "#ffffff" : "#f0ecee"
                     elide: Text.ElideRight
                     font: root.hmFont(13, row.current ? Theme.semiboldWeight : Theme.mediumWeight)
@@ -1272,8 +1411,9 @@ Item {
                 Label {
                     width: parent.width
                     visible: text.length > 0
-                    text: row.rowArtist
-                    color: row.current ? "#e2b6b2" : "#a9a3a7"
+                    text: root.highlightText(row.rowArtist)
+                    textFormat: Text.RichText
+                    color: row.current ? style.accentSoftText : "#a9a3a7"
                     elide: Text.ElideRight
                     font: root.hmFont(12, Theme.regularWeight)
                     Behavior on color { ColorAnimation { duration: motion.fast } }
@@ -1427,7 +1567,7 @@ Item {
             width: parent.width - 16
             height: 2
             radius: 1
-            color: "#f04438"
+            color: style.accent
             y: (root.dragTo < root.dragFrom ? root.dragTo * 60 : (root.dragTo + 1) * 60) - list.contentY - 1
             Rectangle {
                 x: -2
@@ -1435,7 +1575,7 @@ Item {
                 width: 6
                 height: 6
                 radius: 3
-                color: "#f04438"
+                color: style.accent
             }
         }
 
@@ -1466,7 +1606,7 @@ Item {
             anchors.bottomMargin: -4
             anchors.leftMargin: 2
             anchors.rightMargin: 2
-            radius: 12
+            radius: style.radiusCard
             color: "#55000000"
             opacity: 0.7
         }
@@ -1475,10 +1615,10 @@ Item {
             x: 2
             width: parent.width - 6
             height: 58
-            radius: 12
-            color: "#f52a2328"
+            radius: style.radiusCard
+            color: style.tooltipFill
             border.width: 1
-            border.color: "#66f04438"
+            border.color: style.accentBorder
             scale: 1.015
             y: Math.max(2, Math.min(parent.height - height - 2, root.dragY - list.y - height / 2))
             Rectangle {
@@ -1488,9 +1628,9 @@ Item {
                 width: 28
                 height: 28
                 radius: 14
-                color: "#26f04438"
+                color: style.accentWash
                 border.width: 1
-                border.color: "#3df04438"
+                border.color: style.accentBorderSoft
                 IconGlyph {
                     anchors.centerIn: parent
                     width: 13
@@ -1519,7 +1659,7 @@ Item {
                 Label {
                     width: parent.width
                     text: root.dragTitle
-                    color: "#ffffff"
+                    color: style.textStrong
                     elide: Text.ElideRight
                     font: root.hmFont(13, Theme.semiboldWeight)
                 }
@@ -1527,7 +1667,7 @@ Item {
                     width: parent.width
                     visible: text.length > 0
                     text: root.dragArtist
-                    color: "#e2b6b2"
+                    color: style.accentSoftText
                     elide: Text.ElideRight
                     font: root.hmFont(12, Theme.regularWeight)
                 }
@@ -1556,10 +1696,10 @@ Item {
         anchors.bottomMargin: 18
         width: followLabel.implicitWidth + 42
         height: 32
-        radius: 16
-        color: "#f22b282c"
+        radius: style.radiusPill
+        color: style.tooltipFill
         border.width: 1
-        border.color: "#44ffffff"
+        border.color: style.bubbleBorder
         opacity: visible ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: motion.fast } }
         Rectangle {
@@ -1570,7 +1710,7 @@ Item {
             width: 7
             height: 7
             radius: 3.5
-            color: "#f04438"
+            color: style.accent
         }
         Label {
             id: followLabel
@@ -1578,7 +1718,7 @@ Item {
             anchors.leftMargin: 7
             anchors.verticalCenter: parent.verticalCenter
             text: qsTr("回到当前播放")
-            color: "#f4eff1"
+            color: style.textPrimary
             font: root.hmFont(12, Theme.mediumWeight)
         }
         MouseArea {
@@ -1602,7 +1742,7 @@ Item {
             radius: 28
             color: ink.well
             border.width: 1
-            border.color: "#1affffff"
+            border.color: style.panelBorder
             IconGlyph {
                 anchors.centerIn: parent
                 width: 26
@@ -1618,7 +1758,7 @@ Item {
             text: root.searchActive && root.viewCount > 0
                   ? qsTr("没有匹配的歌曲")
                   : (root.previewingOther ? qsTr("这个队列还是空的") : qsTr("播放列表还是空的"))
-            color: "#d9d3d6"
+            color: style.textSecondary
             font: root.hmFont(13, Theme.mediumWeight)
         }
         Label {
@@ -1628,7 +1768,7 @@ Item {
             text: root.searchActive && root.viewCount > 0
                   ? qsTr("换个关键词，或清空搜索查看全部")
                   : qsTr("播放歌曲后会自动加入这里")
-            color: "#928c91"
+            color: style.textFaint
             font: root.hmFont(11, Theme.regularWeight)
         }
     }
@@ -1658,10 +1798,10 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            radius: 14
-            color: Qt.rgba(0.075, 0.065, 0.085, 0.99)
+            radius: style.radiusCard
+            color: style.menuFill
             border.width: 1
-            border.color: "#2bffffff"
+            border.color: style.panelBorderStrong
         }
         MouseArea {
             anchors.fill: parent
@@ -1680,7 +1820,7 @@ Item {
                     x: 8
                     y: 3
                     text: qsTr("添加到候播")
-                    color: "#a8a1a6"
+                    color: style.textMuted
                     font: root.hmFont(10, Theme.mediumWeight)
                 }
                 Label {
@@ -1688,7 +1828,7 @@ Item {
                     y: 17
                     width: parent.width - 16
                     text: root.currentTitle.length ? root.currentTitle : qsTr("当前歌曲")
-                    color: "#f3eff1"
+                    color: style.textPrimary
                     font: root.hmFont(12, Theme.semiboldWeight)
                     elide: Text.ElideRight
                     maximumLineCount: 1
@@ -1707,7 +1847,7 @@ Item {
                     height: 42
                     Rectangle {
                         anchors.fill: parent
-                        radius: 10
+                        radius: style.radiusControl
                         color: itemHover.pressed ? ink.firm : (itemHover.containsMouse ? ink.wellHot : "transparent")
                         Behavior on color { ColorAnimation { duration: motion.fast } }
                     }
@@ -1735,7 +1875,7 @@ Item {
                         anchors.leftMargin: 9
                         anchors.verticalCenter: parent.verticalCenter
                         text: addMenuItem.modelData.label
-                        color: "#f2eeef"
+                        color: style.textPrimary
                         font: root.hmFont(12, Theme.mediumWeight)
                     }
                     Label {
@@ -1743,7 +1883,7 @@ Item {
                         anchors.rightMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
                         text: addMenuItem.modelData.hint
-                        color: "#8f888d"
+                        color: style.textFaint
                         font: root.hmFont(10, Theme.regularWeight)
                     }
                     MouseArea {
@@ -1761,7 +1901,7 @@ Item {
     // 清空队列二次确认，避免误触清掉上千首的队列。
     Rectangle {
         anchors.fill: parent
-        radius: 22
+        radius: style.radiusSheet
         color: "#4d000000"
         z: 60
         visible: root.confirmClearOpen
@@ -1788,10 +1928,10 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            radius: 18
-            color: Qt.rgba(0.075, 0.065, 0.085, 0.995)
+            radius: style.radiusDialog
+            color: style.dialogFill
             border.width: 1
-            border.color: "#2bffffff"
+            border.color: style.panelBorderStrong
         }
         MouseArea {
             anchors.fill: parent
@@ -1805,9 +1945,9 @@ Item {
             width: 30
             height: 30
             radius: 15
-            color: "#26f04438"
+            color: style.accentWash
             border.width: 1
-            border.color: "#4df04438"
+            border.color: style.accentHoverWash
             IconGlyph {
                 anchors.centerIn: parent
                 width: 14
@@ -1825,7 +1965,7 @@ Item {
             text: root.previewingOther && root.viewEntry && root.viewEntry.title.length
                   ? qsTr("清空「%1」？").arg(root.viewEntry.title)
                   : qsTr("清空播放列表？")
-            color: "#f8f5f6"
+            color: style.textStrong
             font: root.hmFont(15, Theme.boldWeight)
             elide: Text.ElideRight
             maximumLineCount: 1
@@ -1836,7 +1976,7 @@ Item {
             y: 58
             width: parent.width - 40
             text: qsTr("将移除队列中的 %1 首歌曲，清空后无法恢复。").arg(root.viewCount)
-            color: "#aaa3a7"
+            color: style.textMuted
             font: root.hmFont(12, Theme.regularWeight)
             lineHeight: 1.25
             wrapMode: Text.Wrap
@@ -1853,16 +1993,16 @@ Item {
                 height: 34
                 Rectangle {
                     anchors.fill: parent
-                    radius: 10
-                    color: confirmCancelHover.pressed ? ink.firm : (confirmCancelHover.containsMouse ? ink.soft : "#14ffffff")
+                    radius: style.radiusControl
+                    color: confirmCancelHover.pressed ? ink.firm : (confirmCancelHover.containsMouse ? ink.soft : ink.soft)
                     border.width: 1
-                    border.color: "#22ffffff"
+                    border.color: style.bubbleBorder
                     Behavior on color { ColorAnimation { duration: motion.fast } }
                 }
                 Label {
                     anchors.centerIn: parent
                     text: qsTr("取消")
-                    color: "#e2dcdf"
+                    color: style.textSecondary
                     font: root.hmFont(12, Theme.mediumWeight)
                 }
                 MouseArea {
@@ -1879,16 +2019,16 @@ Item {
                 height: 34
                 Rectangle {
                     anchors.fill: parent
-                    radius: 10
-                    color: confirmClearHover.pressed ? "#4df04438" : (confirmClearHover.containsMouse ? "#38f04438" : "#26f04438")
+                    radius: style.radiusControl
+                    color: confirmClearHover.pressed ? style.accentPressedWash : (confirmClearHover.containsMouse ? style.accentHoverWash : style.accentWash)
                     border.width: 1
-                    border.color: "#66f04438"
+                    border.color: style.accentBorder
                     Behavior on color { ColorAnimation { duration: motion.fast } }
                 }
                 Label {
                     anchors.centerIn: parent
                     text: qsTr("清空")
-                    color: "#ffb0a8"
+                    color: style.accentDangerText
                     font: root.hmFont(12, Theme.semiboldWeight)
                 }
                 MouseArea {

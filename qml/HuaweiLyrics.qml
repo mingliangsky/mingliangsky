@@ -12,10 +12,11 @@ Item {
 
     // 动效时长统一走 token，见 HmMotion.qml。
     HmMotion { id: motion }
+    HmStyle { id: style }
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
     function hmFont(pixelSize, weight) {
-        return Qt.font({ family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight })
+        return style.hmFont(pixelSize, weight)
     }
     required property EchoPluginViewContext page
     property font baseFont: Theme.store.lyricBaseFont
@@ -56,6 +57,12 @@ Item {
     // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，歌词与控制条共用同一个时间原点；
     // -1 表示没人提供共享值，这时本组件自己采样（和之前一致）。
     property real sharedPosition: -1
+    // 1.2.2：当前歌词玻璃高亮（由播放页统一传入全局指针与沉浸光感强度）；
+    // 默认关闭，其他页面不带这块高亮时保持原样。
+    property bool lightFx: false
+    property real lightIntensity: 1
+    property real pointerNX: 0
+    property real pointerNY: 0
 
     // —— 对唱标签 ——
     // 原始歌词是块状结构：「男:海平面远方开始阴霾」下面几句缩进续写，直到「女:…」开新块。
@@ -63,14 +70,6 @@ Item {
     //   1) 纯标签行收成 0 高，标签作为普通文字「男：」贴在块首那行的行首；
     //   2) 同块后续的句子整体缩进同一段，正文左边缘和块首对齐 —— 和原始歌词排版一致。
     // 不再画胶囊徽章：用户要求标签就跟歌词文字一样显示，不要图形化。
-    function rowText(row) {
-        if (!row) return "";
-        if (row.lineText !== undefined) return String(row.lineText);
-        if (row.text !== undefined) return String(row.text);
-        if (row.lyric !== undefined) return String(row.lyric);
-        if (row.content !== undefined) return String(row.content);
-        return "";
-    }
     // —— 对唱标签（5.9.9 起回到原样）——
     // 「男：」「女：」「合：」不再塌行、不再挂行首、不再缩进块：
     // 它们就是歌词里的一行普通文字，按原词的位置跟歌词一起滚。
@@ -83,6 +82,8 @@ Item {
     readonly property bool live: visible && page.active && Window.window !== null && Window.window.visible && Window.window.visibility !== Window.Minimized
     property bool followCurrent: true
     property real renderTime: playerReady ? player.positionMs : 0
+    // 1.2.1：减少动效时歌词滚动与行间明暗切换都直接落位，不再播补间动画。
+    readonly property bool liveMotion: !Theme.store || Theme.store.motionEnabled !== false
     // 歌词换一次就滚一次当前行。
     property int lyricRevision: 0
 
@@ -305,11 +306,11 @@ Item {
         // 行距以 100% 为基准（0.35 字），往上更陡：200% 约 1.45 字、40% 几乎贴在一起，
     // 让滑块从紧到松的变化肉眼明显；同时按字号缩放，字号调大行距一起变大。
     spacing: Math.round(Math.max(0.02, 0.35 + (root.lineGap - 100) * 0.011) * root.baseFont.pixelSize)
-        onMovementStarted: if (dragging) root.followCurrent = false
+        onMovementStarted: if (root.live) root.followCurrent = false
         onFlickingChanged: if (!flicking && root.followCurrent && root.playerReady)
             root.scrollToCurrent()
         Behavior on contentY {
-            enabled: !lines.dragging && !lines.flicking
+            enabled: root.liveMotion && !lines.dragging && !lines.flicking
             // 5.8.1：换行滚动从 320ms 收到 240ms。一句歌词只走 60px 左右，320ms 会明显“追不上”唱到的地方，
             // 240ms 起手就跟得上，又还留得住缓出的尾。
             NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic }
@@ -340,7 +341,6 @@ Item {
             readonly property font lineFont: isCurrent ? currentFont : root.baseFont
             // 行高一律按「当前行字号」预留：每一行都不随当前状态变高变矮，
             // 换行时下面的歌词不会被顶得往上跳一下（那是之前最容易被看成“页面抖了一下”的地方）。
-            readonly property font slotFont: root.hmFont(currentPx, Theme.semiboldWeight)
             // 行高只算“字真正占的高度”：LyricLine 的 implicitHeight 里含了一圈 paintPadding
             // （留给逐字高亮的光晕），按它排行距，行与行之间会凭空多出七八十像素的空白 —— 这就是
             // 之前行距怎么调都觉得空的原因。文字本身用 textHeight 量，再把控件往上挪 paintPadding，
@@ -402,7 +402,38 @@ Item {
                 width: parent.width
                 height: parent.height - line.interludeHeight
                 opacity: line.isCurrent ? 1.0 : Math.max(0.68, 1.0 - Math.abs(line.index - (root.lyricsInfo.currentIndex || 0)) * 0.07)
-                Behavior on opacity { NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+                Behavior on opacity { enabled: root.liveMotion; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+
+            // 1.2.2：当前行柔和玻璃高亮。很淡的横向渐变 + 细描边，光带中心随全局指针轻微偏移；
+            // 只垫在文字下方，不改变字号/行高，也不拦截点击。
+            Rectangle {
+                id: lyricGlass
+                visible: opacity > 0.005
+                x: 0
+                y: -7
+                width: parent.width
+                height: parent.height + 14
+                radius: 16
+                readonly property real lightEase: root.lightIntensity > 0 ? Math.pow(root.lightIntensity, 0.7) : 0
+                opacity: line.isCurrent && root.lightFx && !line.filtered
+                    ? (0.58 + 0.42 * root.lightEase)
+                    : 0
+                Behavior on opacity { enabled: root.liveMotion; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+                readonly property real gp: 0.5 + root.pointerNX * 0.20
+                readonly property real g0: gp - 0.22
+                readonly property real g1: gp
+                readonly property real g2: gp + 0.22
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#0affffff" }
+                    GradientStop { position: lyricGlass.g0; color: "#0dffffff" }
+                    GradientStop { position: lyricGlass.g1; color: "#1bffffff" }
+                    GradientStop { position: lyricGlass.g2; color: "#0dffffff" }
+                    GradientStop { position: 1; color: "#0affffff" }
+                }
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.07 + 0.09 * lyricGlass.lightEase)
+            }
 
             LyricLine {
                 id: nativeLine
