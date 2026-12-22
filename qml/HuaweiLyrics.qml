@@ -16,7 +16,14 @@ Item {
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
     function hmFont(pixelSize, weight) {
-        return style.hmFont(pixelSize, weight)
+        const spec = {
+            family: root.baseFont && root.baseFont.family ? root.baseFont.family : "HarmonyOS Sans SC",
+            pixelSize: pixelSize,
+            weight: weight
+        }
+        const spacing = root.baseFont && typeof root.baseFont.letterSpacing === "number" ? root.baseFont.letterSpacing : 0
+        if (Math.abs(spacing) > 0.001) spec.letterSpacing = spacing
+        return Qt.font(spec)
     }
     required property EchoPluginViewContext page
     property font baseFont: Theme.store.lyricBaseFont
@@ -57,12 +64,11 @@ Item {
     // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，歌词与控制条共用同一个时间原点；
     // -1 表示没人提供共享值，这时本组件自己采样（和之前一致）。
     property real sharedPosition: -1
-    // 1.2.2：当前歌词玻璃高亮（由播放页统一传入全局指针与沉浸光感强度）；
-    // 默认关闭，其他页面不带这块高亮时保持原样。
-    property bool lightFx: false
-    property real lightIntensity: 1
-    property real pointerNX: 0
-    property real pointerNY: 0
+    // 视口上下边缘渐隐走 smoothstep，滚动时不再线性硬切。
+    function smoothFade(t) {
+        const x = Math.max(0, Math.min(1, t))
+        return x * x * (3 - 2 * x)
+    }
 
     // —— 对唱标签 ——
     // 原始歌词是块状结构：「男:海平面远方开始阴霾」下面几句缩进续写，直到「女:…」开新块。
@@ -221,7 +227,7 @@ Item {
     //（最多重试 4 帧），全程只有一次连续滚动，没有二次位移。
     property int scrollRetry: 0
     function scrollToCurrent() {
-        if (!playerReady)
+        if (!playerReady || root.resizing)
             return
         const index = root.player.lyricsInfo.currentIndex
         if (index === undefined || index < 0) {
@@ -248,10 +254,28 @@ Item {
         lines.contentY = Math.max(0, Math.min(target, maxY))
     }
 
-    // 窗口尺寸变了（含全屏切换、双栏/单栏切换），视口高度跟着变，锚点要重算一次，
-    // 不然当前行会停在按旧高度算出来的位置上。
-    onHeightChanged: if (live && playerReady && followCurrent && !lines.dragging && !lines.flicking) Qt.callLater(root.scrollToCurrent)
-    onAlignPositionChanged: if (playerReady) { root.scrollRetry = 0; Qt.callLater(root.scrollToCurrent) }
+    // 窗口尺寸变了（含全屏切换、双栏/单栏切换、拖窗），视口宽高在拖动期间会连续变化：
+    // 1.2.3：拖动/缩放期间不逐帧重算歌词锚点，宽高稳定 150ms 后再一次性 scrollToCurrent。
+    property bool resizing: false
+    Timer {
+        id: resizeSettle
+        interval: 150
+        repeat: false
+        onTriggered: {
+            root.resizing = false
+            if (root.live && root.playerReady && root.followCurrent && !lines.dragging && !lines.flicking)
+                root.scrollToCurrent()
+        }
+    }
+    function deferResize() {
+        if (!live && !playerReady)
+            return
+        root.resizing = true
+        resizeSettle.restart()
+    }
+    onWidthChanged: root.deferResize()
+    onHeightChanged: root.deferResize()
+    onAlignPositionChanged: if (playerReady) { root.scrollRetry = 0; root.resizing = false; resizeSettle.stop(); Qt.callLater(root.scrollToCurrent) }
     onHidePassedLinesChanged: if (playerReady) { root.scrollRetry = 0; Qt.callLater(root.scrollToCurrent) }
 
     onLiveChanged: {
@@ -259,6 +283,9 @@ Item {
             renderTime = player.samplePosition()
             root.followCurrent = true
             Qt.callLater(root.scrollToCurrent)
+        }
+        if (!live) {
+            root.lastTick = 0
         }
     }
 
@@ -268,7 +295,8 @@ Item {
         // 5.8.1：逐字高亮是对时间轴最敏感的一处，30fps 会让字块一格一格地跳，
         // 这里单独放宽到约 55fps；其余按行换色的动画仍由 Behavior 的 token 控制，不受影响。
         // 有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
-        running: root.live && root.playerReady && root.player.clock && root.player.clock.isAdvancing === true && Theme.store.motionEnabled && root.sharedPosition < 0
+        running: root.live && root.playerReady && root.player.clock && root.player.clock.isAdvancing === true
+            && Theme.store.motionEnabled && root.sharedPosition < 0
         onTriggered: {
             const now = Date.now()
             if (now - root.lastTick < 18)
@@ -313,7 +341,7 @@ Item {
             enabled: root.liveMotion && !lines.dragging && !lines.flicking
             // 5.8.1：换行滚动从 320ms 收到 240ms。一句歌词只走 60px 左右，320ms 会明显“追不上”唱到的地方，
             // 240ms 起手就跟得上，又还留得住缓出的尾。
-            NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: motion.slow; easing.type: Easing.OutQuart }
         }
 
         delegate: Item {
@@ -376,9 +404,13 @@ Item {
             readonly property bool canScrollUp: lines.contentY > 0.5
             readonly property bool canScrollDown: lines.contentY < lines.contentHeight - lines.height - 0.5
             readonly property real edgeFade:
-                (canScrollUp ? Math.min(1, Math.max(0, viewportY / 56)) : 1) *
-                (canScrollDown ? Math.min(1, Math.max(0, (lines.height - viewportY - line.height) / 80)) : 1)
-            readonly property font currentFont: root.hmFont(currentPx, Theme.semiboldWeight)
+                (canScrollUp ? root.smoothFade(viewportY / 64) : 1) *
+                (canScrollDown ? root.smoothFade((lines.height - viewportY - line.height) / 88) : 1)
+            readonly property int baseWeight: {
+                const w = Number(root.baseFont ? root.baseFont.weight : 500)
+                return isFinite(w) && w > 0 ? w : 500
+            }
+            readonly property font currentFont: root.hmFont(currentPx, Math.min(700, baseWeight + 100))
 
 
             // 间奏三点：直接复用宿主播放页的 InterludeDots，点的大小、间距、明暗节奏与宿主完全一致。
@@ -403,37 +435,6 @@ Item {
                 height: parent.height - line.interludeHeight
                 opacity: line.isCurrent ? 1.0 : Math.max(0.68, 1.0 - Math.abs(line.index - (root.lyricsInfo.currentIndex || 0)) * 0.07)
                 Behavior on opacity { enabled: root.liveMotion; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-
-            // 1.2.2：当前行柔和玻璃高亮。很淡的横向渐变 + 细描边，光带中心随全局指针轻微偏移；
-            // 只垫在文字下方，不改变字号/行高，也不拦截点击。
-            Rectangle {
-                id: lyricGlass
-                visible: opacity > 0.005
-                x: 0
-                y: -7
-                width: parent.width
-                height: parent.height + 14
-                radius: 16
-                readonly property real lightEase: root.lightIntensity > 0 ? Math.pow(root.lightIntensity, 0.7) : 0
-                opacity: line.isCurrent && root.lightFx && !line.filtered
-                    ? (0.58 + 0.42 * root.lightEase)
-                    : 0
-                Behavior on opacity { enabled: root.liveMotion; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-                readonly property real gp: 0.5 + root.pointerNX * 0.20
-                readonly property real g0: gp - 0.22
-                readonly property real g1: gp
-                readonly property real g2: gp + 0.22
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0; color: "#0affffff" }
-                    GradientStop { position: lyricGlass.g0; color: "#0dffffff" }
-                    GradientStop { position: lyricGlass.g1; color: "#1bffffff" }
-                    GradientStop { position: lyricGlass.g2; color: "#0dffffff" }
-                    GradientStop { position: 1; color: "#0affffff" }
-                }
-                border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.07 + 0.09 * lyricGlass.lightEase)
-            }
 
             LyricLine {
                 id: nativeLine

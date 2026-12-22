@@ -27,8 +27,6 @@ Item {
     required property var page
     // 同一套控件在主窗口底栏与播放页整幅控制条里复用，只按 scaleFactor 缩放。
     property real scaleFactor: 1
-    // 1.2.2：全局沉浸光感强度（0–1），统一控制进度点光晕与气泡边缘亮度；不传时保持原样。
-    property real lightIntensity: 1
     // 平板版：播放卵石相对其它按键再放大一档，让中心视觉重心更明确。
     property real playScale: 1
     // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，控制条与歌词都读同一个值，
@@ -324,33 +322,35 @@ Item {
         }
         root.shownPosition = pos
     }
-    // 共享采样进来时仍按 30fps 吸收：进度条视觉上连续，但属性推送和重绘次数维持原来的量级。
+    // 共享采样进来时按 50fps 吸收：进度条走起来更细，属性推送仍远低于逐帧。
     property real sharedAt: 0
     onSharedPositionChanged: {
         if (root.sharedPosition < 0)
             return
         const now = Date.now()
-        if (now - root.sharedAt < 32)
+        if (now - root.sharedAt < 20)
             return
         root.sharedAt = now
         root.refresh()
     }
+    // 0.1.16 起移除 player.changed，改听具体进度/快照信号；0.1.15 同样具备这些属性信号。
     Connections {
         target: root.player
+        ignoreUnknownSignals: true
         function onClockChanged() { root.refresh(); }
-        function onChanged() { root.refresh(); }
+        function onPositionChanged() { root.refresh(); }
+        function onSnapshotChanged() { root.refresh(); }
     }
     Connections {
         target: root.playerReady && root.player.climax ? root.player.climax : null
         function onChanged() { root.climaxTick += 1 }
     }
     FrameAnimation {
-        // 30fps 足够让进度条看起来是连续走的；60fps 只是白白多一倍属性推送与重绘。
-        // 有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
+        // 约 50fps 足够让进度条看起来连续顺滑；有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
         running: root.visible && root.advancing && Theme.store.motionEnabled && root.sharedPosition < 0
         onTriggered: {
             const now = Date.now()
-            if (now - root.lastTick < 32)
+            if (now - root.lastTick < 20)
                 return
             root.lastTick = now
             root.refresh()
@@ -501,7 +501,7 @@ Item {
                 color: "#2effffff"
                 // 悬停时给一圈很淡的光晕，按住时加重，代替原先只有按下才出现的突然一亮；
                 // 1.2.2：光晕强弱跟随全页统一的沉浸光感强度。
-                opacity: Math.min(1, (seekMouse.pressed ? 1 : (seekMouse.containsMouse ? 0.5 : 0)) * (0.45 + 0.75 * root.lightIntensity))
+                opacity: seekMouse.pressed ? 1 : (seekMouse.containsMouse ? 0.5 : 0)
                 Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             }
         }
@@ -738,17 +738,36 @@ Item {
                 height: width
                 enabled: root.hasTrack
                 readonly property bool playing: root.advancing
+                readonly property bool motionOn: !Theme.store || Theme.store.motionEnabled !== false
                 Accessible.name: playButton.playing ? qsTr("暂停") : qsTr("播放")
                 Accessible.role: Accessible.Button
                 Accessible.onPressAction: if (playButton.enabled) root.transport("toggle")
                 // 卵石本身就是实心白、三角/双杠在 SVG 里已画成深墨色，外圈不再加任何垫底或光晕：
                 // 卵石不是正圆，任何圆形底都会从边缘漏出一圈，反而显脏。
-                IconGlyph {
+                // 播放/暂停两枚图标做短促交叉淡化 + 轻微缩放，不再硬切 source。
+                Item {
+                    id: playGlyphStack
                     anchors.fill: parent
-                    source: Qt.resolvedUrl(playButton.playing ? "../assets/stone-pause.svg" : "../assets/stone-play.svg")
-                    opacity: playButton.enabled ? 1 : 0.35
-                    visualScale: playHover.pressed ? 0.95 : (playHover.containsMouse ? 1.04 : 1)
-                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    scale: playHover.pressed ? 0.95 : (playHover.containsMouse ? 1.04 : 1)
+                    Behavior on scale { enabled: playButton.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    IconGlyph {
+                        anchors.fill: parent
+                        source: Qt.resolvedUrl("../assets/stone-play.svg")
+                        opacity: playButton.enabled ? (playButton.playing ? 0 : 1) : 0.35
+                        scale: playButton.playing ? 0.88 : 1
+                        visible: opacity > 0.001
+                        Behavior on opacity { enabled: playButton.motionOn; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+                        Behavior on scale { enabled: playButton.motionOn; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+                    }
+                    IconGlyph {
+                        anchors.fill: parent
+                        source: Qt.resolvedUrl("../assets/stone-pause.svg")
+                        opacity: playButton.enabled ? (playButton.playing ? 1 : 0) : 0
+                        scale: playButton.playing ? 1 : 0.88
+                        visible: opacity > 0.001
+                        Behavior on opacity { enabled: playButton.motionOn; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+                        Behavior on scale { enabled: playButton.motionOn; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
+                    }
                 }
                 MouseArea {
                     id: playHover

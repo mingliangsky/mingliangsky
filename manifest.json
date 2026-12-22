@@ -3,8 +3,8 @@
   "schemaVersion": 1,
   "id": "huawei-music-theme",
   "name": "华为音乐",
-  "version": "1.2.2",
-  "description": "独立实现的华为音乐统一主题（1.2.2 特别版）：华为红、透明玻璃、平板双栏播放页（支持宿主动态专辑封面）、封面 3D 倾斜 / 按压 / 扫光手感、点击封面进入聚焦态、光感专辑墙氛围背景、鸿蒙 7 空间光感（歌词玻璃高亮、进度点光晕与三层景深专辑墙）、宿主液态玻璃背景（需背景读取授权，缺失时自动回退深色背景）、收藏、音量与倍速、音质切换、队列管理（多队列预览切换、队列内搜索、滚动跟随锁、拖动排序、下一首播放 / 排队候播、清空确认；队列面板内容对齐宿主队列抽屉：预览其他队列时「▶ 继续播放」红色渐隐胶囊、当前行切歌/缓冲旋转弧、面板开启时 ←/→ 切换预览队列）、真实频谱音浪光效、性能档位（自动 / 流畅 / 省电）、键盘快捷键（空格播放/暂停、方向键快进/快退与调音量、队列面板开启时 ←/→ 切换预览队列、Esc 逐级收起，可在换肤设置单独关闭）、内嵌音量与队列玻璃面板（音量面板内容对齐宿主原生：静音键 / 0–150% 增益 / 100% 参考点与调回 / ⓘ 增益说明）、插件自绘浮层统一玻璃材质与圆角（HmStyle）、歌词即时预览与原生歌词、进度条跟随宿主歌词吸附开关；迷你播放器沿用宿主原生迷你浮窗（不替换组件、不改图标，全部原生能力），通过主题 mini 调色板 + 界面部件（ui.parts 的 mini.panel 背景层）套用华为风格的深浅双套渐变、封面氛围罩染（轻模糊 + 展开降档 + 切歌交叉淡入）、华为红余光与发丝描边（主题同步补全 floating 浮层调色板，让歌词面板与顶栏色调连贯）；评论、复制歌词沿用宿主自带工具列，分享统一走宿主右侧工具列的分享入口（插件接管的华为风分享卡，支持标准卡 / 歌词卡与 2x 图片导出）；未开放接口自动跳过并保留默认状态。",
+  "version": "1.2.3",
+  "description": "华为红玻璃质感主题与平板双栏播放页：空间光感专辑墙、封面 3D 倾斜与聚焦、液态玻璃背景、对齐宿主的音量与队列面板、自绘歌词与分享卡、频谱音浪与键盘快捷键。",
   "author": "mingliangsky",
   "license": "MIT",
   "icon": "icon.svg",
@@ -17,10 +17,13 @@
       "lifecycle",
       "appearance.themes",
       "appearance.read",
+      "appearance.fonts",
       "appearance.snapshot",
       "ui.lyricsPage",
       "ui.styles",
       "ui.parts",
+      "ui.transactions",
+      "ui.surfaces",
       "ui.state",
       "ui.composition",
       "settings.host",
@@ -36,13 +39,28 @@
       "audio.spectrum.frames",
       "ui.dialogs",
       "ui.dialogs.height",
+      "ui.shortcuts",
+      "ui.navigation",
       "clipboard.write",
-      "clipboard.writeImageCapture",
       "commands",
-      "sharing.handlers",
-      "sharing.operations",
-      "graphics.liquidGlass",
-      "graphics.backdropTexture"
+      "ui.pages",
+      "ui.sidebar",
+      "input.shortcuts",
+      "lyrics.effects",
+      "cover.themed",
+      "ui.cover",
+      "appearance.overrides",
+      "app.icons",
+      "files.dialogs",
+      "files.references",
+      "files.io",
+      "tasks",
+      "tasks.full",
+      "plugins.catalog",
+      "plugins.commands",
+      "playback.clock",
+      "storage",
+      "storage.sqlite"
     ]
   },
   "capabilities": [
@@ -51,9 +69,12 @@
     "audioSpectrum",
     "navigation",
     "hostSettings",
-    "sharing",
-    "graphics",
-    "backdropRead"
+    "lyricEffects",
+    "cover",
+    "appearance",
+    "appIcons",
+    "localFiles",
+    "sqlite"
   ],
   "contexts": [
     "main"
@@ -66,7 +87,7 @@
     "HarmonyOS"
   ],
   "distribution": {
-    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.2.2/huawei-music-theme-1.2.2.echomod",
-    "sha256": "43072c4ee573fdb03a056e14103d36705e8f929df9aa291c59539134010644ad"
+    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.2.3/huawei-music-theme-1.2.3.echomod",
+    "sha256": "f9d7232ec2ae28fa05da4d9608fe9d8bf0046287f8ecf618a8d0008f967aab57"
   }
 }

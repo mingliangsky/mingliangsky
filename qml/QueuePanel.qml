@@ -76,7 +76,7 @@ Item {
         outro.restart()
     }
     Component.onCompleted: {
-        if (Theme.store.motionEnabled) intro.restart()
+        if (!Theme.store || Theme.store.motionEnabled !== false) intro.restart()
         root.reloadViewRows()
     }
     ParallelAnimation {
@@ -962,35 +962,16 @@ Item {
             }
         }
 
-        // 关闭键 28×28 圆角热区，与播放页圆钮同一档反馈。
-        Item {
+        // 1.2.3 · 全插件整体化：统一关闭热区（HmCloseButton），与足迹弹层 / 报告一致。
+        HmCloseButton {
             id: closeButton
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.rightMargin: 12
-            anchors.topMargin: 10
-            width: 28
-            height: 28
-            Accessible.name: qsTr("关闭")
-            Rectangle {
-                anchors.fill: parent
-                radius: style.radiusControl
-                color: closeHover.pressed ? ink.firm : (closeHover.containsMouse ? ink.soft : "transparent")
-                Behavior on color { ColorAnimation { duration: motion.fast } }
-            }
-            IconGlyph {
-                anchors.centerIn: parent
-                width: 13
-                height: 13
-                source: Qt.resolvedUrl("../assets/icon-close-small.svg")
-            }
-            MouseArea {
-                id: closeHover
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.dismiss()
-            }
+            anchors.rightMargin: 11
+            anchors.topMargin: 9
+            size: 30
+            dark: true
+            onClicked: root.dismiss()
         }
         // 底部细分段进度条：借宿主队列抽屉的写法，标出当前预览/播放在第几条队列。
         Row {
@@ -1234,6 +1215,8 @@ Item {
         model: root.modelRows
         currentIndex: root.previewingOther ? -1 : root.displayCurrentIndex
         reuseItems: true
+        // 1.2.3：长队列只为视口上下多保留一屏的 delegate，降低切歌/滚动时的常驻对象数量。
+        cacheBuffer: 480
         boundsBehavior: Flickable.StopAtBounds
         onMovementStarted: {
             if (!root.programmaticScroll && !root.dragActive && !root.searchActive && !root.previewingOther)

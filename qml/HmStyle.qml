@@ -51,6 +51,20 @@ Item {
     readonly property color bubbleTo: "#e6141113"
     readonly property real glassStrength: 0.13
 
+    // 1.2.3 · 鸿蒙 7 风通栏滑块（HmSlider）配色：底轨 / 华为红填充渐变 / 白钮描边 / 拖动光晕
+    readonly property color sliderTrackDark: "#24ffffff"
+    readonly property color sliderTrackLight: "#1c000000"
+    readonly property color sliderFillStartDark: "#c9302a"
+    readonly property color sliderFillEndDark: "#ff6559"
+    readonly property color sliderFillStartLight: "#d9342b"
+    readonly property color sliderFillEndLight: "#ff5a4d"
+    readonly property color sliderKnob: "#ffffff"
+    readonly property color sliderKnobRing: "#f04438"
+    readonly property color sliderKnobRingHot: "#ff8478"
+    readonly property color sliderHalo: "#f04438"
+    // 设置项左侧图标的华为红（与 SVG 图标描边 #f04438 同源）
+    readonly property color iconAccent: "#f04438"
+
     // 圆角层级：大浮层 / 弹窗 / 内部卡片 / 横条 / 按钮 / 提示 / 胶囊
     readonly property int radiusSheet: 20
     readonly property int radiusDialog: 18
@@ -63,9 +77,37 @@ Item {
     readonly property int radiusCover: 12
     readonly property int radiusPill: 999
 
+    // 1.2.3 · 全插件整体化：统一的间距阶梯、弹层表面与进入/退出底色。
+    // 新写的弹层、卡片、行内间距优先取这里，不再散落 6/8/12/14/16/20/26 等魔法数字。
+    readonly property int space2: 2
+    readonly property int space4: 4
+    readonly property int space6: 6
+    readonly property int space8: 8
+    readonly property int space10: 10
+    readonly property int space12: 12
+    readonly property int space16: 16
+    readonly property int space20: 20
+    readonly property int space24: 24
+    readonly property int space28: 28
+    // 弹层：遮罩、居中弹窗底、描边与顶部华为红氛围高度。
+    readonly property color scrim: "#99000000"
+    readonly property color modalFillDark: "#1d181b"
+    readonly property color modalFillLight: "#ffffff"
+    readonly property color modalBorderDark: "#2bffffff"
+    readonly property color modalBorderLight: "#16000000"
+    readonly property int modalGlowHeight: 140
+
+    // 1.2.3 · 全插件整体化：字体回退栈。HarmonyOS Sans SC 缺失时自动退到系统中文无衬线，
+    // 避免不同 Windows 机器上直接掉进宋体/新宋体，破坏玻璃层级观感。
+    readonly property string sansFamily: "HarmonyOS Sans SC"
+
     function hmFont(pixelSize, weight, tabular) {
         const spec = { family: "HarmonyOS Sans SC", pixelSize: pixelSize, weight: weight }
         if (tabular === true) spec.features = ({ "tnum": 1 })
         return Qt.font(spec)
+    }
+    // 标题字体与正文字体分开命名，后续调整字重/字距时只改这里。
+    function hmTitle(pixelSize) {
+        return hmFont(pixelSize, Font.Bold)
     }
 }

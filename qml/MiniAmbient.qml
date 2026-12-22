@@ -13,6 +13,9 @@ import EchoMusic.Theme
 // 这里按 Theme.dark 跟着切换，避免浅色外观下深色文字压在深色渐变上看不清。
 Item {
     id: amb
+    // 1.2.3 · 全插件整体化：迷你播放器氛围底与播放页/底栏共用样式与动效 token。
+    HmStyle { id: style }
+    HmMotion { id: motion }
     required property EchoPluginContext plugin
     required property EchoUiPartRef part
 
@@ -63,7 +66,7 @@ Item {
         width: amb.width + 56
         height: amb.height + 56
         opacity: amb.tintLevel
-        layer.enabled: amb.motionOn
+        layer.enabled: amb.motionOn && amb.visible
         layer.effect: MultiEffect {
             blurEnabled: true
             blurMax: 32
@@ -81,7 +84,7 @@ Item {
             asynchronous: true
             smooth: true
             opacity: status === Image.Ready && amb.front === 0 && amb.srcA === amb.cover ? 1 : 0
-            Behavior on opacity { enabled: amb.motionOn; NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+            Behavior on opacity { enabled: amb.motionOn; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
             onStatusChanged: if (status === Image.Ready && amb.srcA === amb.cover) amb.front = 0
         }
         Image {
@@ -94,7 +97,7 @@ Item {
             asynchronous: true
             smooth: true
             opacity: status === Image.Ready && amb.front === 1 && amb.srcB === amb.cover ? 1 : 0
-            Behavior on opacity { enabled: amb.motionOn; NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+            Behavior on opacity { enabled: amb.motionOn; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
             onStatusChanged: if (status === Image.Ready && amb.srcB === amb.cover) amb.front = 1
         }
     }
@@ -126,6 +129,6 @@ Item {
         antialiasing: true
         color: "transparent"
         border.width: 1
-        border.color: amb.dark ? "#26ffffff" : "#14000000"
+        border.color: amb.dark ? style.panelBorderStrong : "#14000000"
     }
 }
