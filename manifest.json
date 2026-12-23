@@ -7,7 +7,7 @@
   "description": "华为红玻璃质感主题与平板双栏播放页：空间光感专辑墙、封面 3D 倾斜与聚焦、液态玻璃背景、对齐宿主的音量与队列面板、自绘歌词与分享卡、频谱音浪与键盘快捷键。",
   "author": "mingliangsky",
   "license": "MIT",
-  "icon": "icon.svg",
+  "icon": "icon.png",
   "kind": "qml-js",
   "entry": "entry.mjs",
   "requires": {
