@@ -3,8 +3,8 @@
   "schemaVersion": 1,
   "id": "huawei-music-theme",
   "name": "华为音乐",
-  "version": "1.2.4",
-  "description": "华为红主题与平板双栏播放页：歌词、音量、听歌足迹。",
+  "version": "1.2.3",
+  "description": "华为红玻璃质感主题与平板双栏播放页：空间光感专辑墙、封面 3D 倾斜与聚焦、液态玻璃背景、对齐宿主的音量与队列面板、自绘歌词与分享卡、频谱音浪与键盘快捷键。",
   "author": "mingliangsky",
   "license": "MIT",
   "icon": "icon.svg",
@@ -35,6 +35,8 @@
       "playback.climax",
       "playback.queues",
       "ui.toast",
+      "audio.spectrum",
+      "audio.spectrum.frames",
       "ui.dialogs",
       "ui.dialogs.height",
       "ui.shortcuts",
@@ -64,6 +66,7 @@
   "capabilities": [
     "theme",
     "lyricsPage",
+    "audioSpectrum",
     "navigation",
     "hostSettings",
     "lyricEffects",
@@ -80,7 +83,11 @@
     "华为音乐",
     "主题",
     "播放页",
-    "歌词",
+    "透明玻璃",
     "HarmonyOS"
-  ]
+  ],
+  "distribution": {
+    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.2.3/huawei-music-theme-1.2.3.echomod",
+    "sha256": "f9d7232ec2ae28fa05da4d9608fe9d8bf0046287f8ecf618a8d0008f967aab57"
+  }
 }
