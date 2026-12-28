@@ -4,12 +4,13 @@ import QtQuick.Controls.Basic
 import EchoMusic.Controls
 import EchoMusic.Theme
 import EchoMusic.PluginSdk
+import "HmOp.js" as HmOp
 
-// 1.2.3 · 华为外观中心：把主题页设置、播放页设置、歌词、性能与快捷键收进同一张插件页。
+// 1.2.3 · 华为外观中心：把主题页设置、播放页设置、歌词与性能收进同一张插件页。
 // 读写通过 entry.mjs 的 huawei.config-read / huawei.config-patch 桥（themeLease / skinLease 各自的 configuration）。
 Item {
     id: root
-    HmStyle { id: style }
+    HmStyle { id: style; dark: root.dark }
     HmMotion { id: motion }
     required property EchoPluginContext plugin
     // 宿主同时按「plugin/context」契约注入页面上下文；显式声明避免注入时告警。
@@ -20,11 +21,14 @@ Item {
     // 1.2.3 · 宿主面板无缝模式：主题设置 / 换肤设置由宿主自带面板底色与内边距，
     // 不再绘制第二层内嵌画布、红光晕与额外边距，内容直接融进宿主面板，避免「面板套面板」的生硬感。
     property bool hostPanel: false
+    // 0.1.17 · 宿主主题设置入口（hostPanel 且只开放「主题氛围」一页）时，深浅色模式与背景遮罩已由宿主标准设置项渲染，
+    // 这里隐藏同名卡片，避免同一弹窗里出现两套重复控件；插件管理页的完整设置入口不受影响。
+    readonly property bool hostStandardTheme: root.hostPanel && root.allowedTabs.length === 1 && Number(root.allowedTabs[0]) === 0
     // 1.2.3 · 整体化：同一个外观中心组件同时服务插件设置弹窗、宿主主题设置与换肤设置。
-    // 1.2.3 · 统一外观中心：插件设置弹窗、宿主主题设置与换肤设置共用全部五页；
-    // allowedTabs 默认五页全开（歌词页已并入播放页与歌词）；initialTab 指定入口默认页；
+    // 1.2.3 · 统一外观中心：插件设置弹窗、宿主主题设置与换肤设置共用全部四页；
+    // allowedTabs 默认四页全开（歌词页已并入播放页与歌词）；initialTab 指定入口默认页；
     // embeddedMinHeight 为嵌入时的最小内容高度（插件设置弹窗用 600 固定基线，宿主设置面板天然高度传 0）。
-    property var allowedTabs: [0, 1, 2, 3, 4]
+    property var allowedTabs: [0, 1, 2, 3]
     property int initialTab: 0
     property real embeddedMinHeight: 600
     readonly property int sidePad: root.hostPanel ? 0 : (root.embedded ? 20 : 36)
@@ -33,7 +37,7 @@ Item {
     // 嵌入画布固定基线（与 AppearanceCenterSettings.baseHeight 保持一致），单位逻辑像素。
     readonly property real embeddedBaseHeight: 600
     readonly property real maxTabHeight: {
-        const cols = [col0, col1, col3, col4, col5]
+        const cols = [col0, col1, col3, col5]
         let m = 0
         for (let i = 0; i < root.allowedTabs.length; i++) {
             const idx = Number(root.allowedTabs[i])
@@ -44,7 +48,6 @@ Item {
     readonly property real tabHeight: root.tab === 0 ? col0.implicitHeight
         : root.tab === 1 ? col1.implicitHeight
         : root.tab === 2 ? col3.implicitHeight
-        : root.tab === 3 ? col4.implicitHeight
         : col5.implicitHeight
     implicitHeight: root.embedded ? mainCol.implicitHeight + root.topPad + root.bottomPad : 0
 
@@ -54,6 +57,11 @@ Item {
     readonly property color fg: root.dark ? style.textPrimary : "#211d20"
     readonly property color sub: root.dark ? style.textSecondary : "#746d72"
     readonly property color accentRed: style.accent
+    // 1.2.4 架构拆分：样式与动效对象供同目录 Center* 组件通过 host 属性读取。
+    readonly property var uiStyle: style
+    readonly property var uiMotion: motion
+    // 1.2.4 性能收口：宿主关闭全局动效时，外观中心的悬停/切换过渡直接落位。
+    readonly property bool motionAllowed: !Theme.store || Theme.store.motionEnabled !== false
 
     property var theme: ({})
     property var skin: ({})
@@ -63,9 +71,52 @@ Item {
     property var pending: null
     property int patchSeq: 0
     property int pendingTries: 0
+    // 1.2.4：整套主题预设 / 歌词排版预设，联动补丁串行写盘，避免并发 patch 互相覆盖。
+    property bool applyingPreset: false
+    // 1.2.4：自定义「我的预设」（插件私有 KV 持久化）与设置项搜索。
+    property var customPresets: []
+    property bool presetsLoaded: false
+    property bool presetBusy: false
+    property bool presetListOpen: false
+    property string presetMessage: ""
+    property string presetName: ""
+    property string presetDeleteId: ""
+    property string presetOverwriteId: ""
+    property string presetRenameId: ""
+    property string highlightKey: ""
+    property string searchQuery: ""
+    property int searchIndex: 0
+    property var undoSnapshot: null
+    property string undoLabel: ""
+    property string actionNotice: ""
+    readonly property var searchResults: root.filterSettings(root.searchQuery)
+    readonly property string activeCustomPreset: root.detectCustomPreset()
+    readonly property string designPreset: root.detectDesignPreset()
+    readonly property string lyricPreset: root.detectLyricPreset()
+    readonly property var designPresets: ({
+        // 1.2.4 修订 · 整套预设与宿主 0.1.17 标准项成对：背景遮罩 / 窗口透明度 / 窗口毛玻璃 / 弹出层毛玻璃一起写入，
+        // 套用后宿主「主题设置」里的值与预设一致；深浅色模式不归预设管，保留用户当前选择。
+        huawei: {
+            theme: { redGlow: 45, brand: true, backgroundShade: 0, transparency: 0, windowFrosted: false, floatingFrosted: false },
+            skin: { matteTint: true, coverTilt: true, performanceMode: "auto" }
+        },
+        minimal: {
+            theme: { redGlow: 20, brand: false, backgroundShade: 0, transparency: 20, windowFrosted: true, floatingFrosted: true },
+            skin: { matteTint: true, coverTilt: false, performanceMode: "auto" }
+        },
+        saver: {
+            theme: { redGlow: 12, brand: false, backgroundShade: 30, transparency: 0, windowFrosted: false, floatingFrosted: false },
+            skin: { matteTint: true, coverTilt: false, performanceMode: "saver" }
+        }
+    })
+    readonly property var lyricPresets: ({
+        standard: { lyricScale: 120, lyricGap: 130, lyricWeight: 500, lyricLetterSpacing: 0 },
+        soft: { lyricScale: 114, lyricGap: 145, lyricWeight: 400, lyricLetterSpacing: 0.5 },
+        compact: { lyricScale: 108, lyricGap: 110, lyricWeight: 500, lyricLetterSpacing: -0.3 }
+    })
 
     // 1.2.3 · 生态融合：宿主联动页数据（插件侧联动偏好 + 宿主设置实时读写/观察）。
-    property var linkPrefs: ({ coverFallback: true, appIcon: false, hostGlassLink: false, footprints: true })
+    property var linkPrefs: ({ coverFallback: true, appIcon: false, hostGlassLink: false })
     property var linkState: ({ support: {}, granted: {}, active: {}, message: "" })
     property bool linkBusy: false
     property var hostPrefs: ({ playback: {}, shell: {}, appearance: {}, lyrics: {}, mini: {}, desktop: {} })
@@ -75,7 +126,7 @@ Item {
     property string hostMessage: ""
     readonly property var hostDomains: ["playback", "shell", "appearance", "lyrics", "mini", "desktop"]
 
-    readonly property var tabNames: [qsTr("主题氛围"), qsTr("播放页与歌词"), qsTr("性能"), qsTr("快捷键"), qsTr("宿主联动")]
+    readonly property var tabNames: [qsTr("主题氛围"), qsTr("播放页与歌词"), qsTr("性能"), qsTr("宿主联动")]
     // 1.2.3 · appearance.fonts：从宿主完整字体目录里挑出可用的中文字族做 4 个轻量选项。
     readonly property var availableFonts: root.plugin && root.plugin.fonts && root.plugin.fonts.families
         ? root.plugin.fonts.families : []
@@ -149,8 +200,32 @@ Item {
         const value = look[key]
         return typeof value === "string" && value.length > 0 ? value : fallback
     }
-    readonly property color lyricPlayedSwatch: root.hostLyricColor("textColor", "useCoverColor", "playedColor", "followCoverColor", "#ffffff")
-    readonly property color lyricUnplayedSwatch: root.hostLyricColor("unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor", "#e6d8d0d5")
+    // 色块要显示「真正生效」的颜色：显式自定义 > 跟随封面 > 宿主默认白（与播放页同一套判定）。
+    function hostLyricCustom(keys, defaultHex) {
+        const look = root.hostPrefs && root.hostPrefs.lyrics ? root.hostPrefs.lyrics : ({})
+        for (let i = 0; i < keys.length; ++i) {
+            const v = look[keys[i]]
+            if (typeof v !== "string" || v.length === 0) continue
+            let same = false
+            try { same = Qt.colorEqual(v, defaultHex) } catch (error) { same = String(v).toLowerCase() === defaultHex }
+            if (!same) return v
+        }
+        return ""
+    }
+    readonly property color lyricPlayedSwatch: {
+        const look = root.hostPrefs && root.hostPrefs.lyrics ? root.hostPrefs.lyrics : ({})
+        if (look.useCoverColor === true || look.followCoverColor === true)
+            return root.coverAccent
+        const own = root.hostLyricCustom(["textColor", "playedColor"], "#ffffff")
+        return own.length > 0 ? own : (root.dark ? "#ffffff" : "#211d1e")
+    }
+    readonly property color lyricUnplayedSwatch: {
+        const look = root.hostPrefs && root.hostPrefs.lyrics ? root.hostPrefs.lyrics : ({})
+        if (look.unplayedUseCoverColor === true || look.unplayedFollowCoverColor === true)
+            return root.coverAccent
+        const own = root.hostLyricCustom(["unplayedTextColor", "unplayedColor"], "#33ffffff")
+        return own.length > 0 ? own : (root.dark ? "#adffffff" : "#8c211d20")
+    }
     readonly property color lyricSecondarySwatch: {
         if (root.sv("lyricSecondaryUseCover", false) === true)
             return root.coverAccent
@@ -183,6 +258,7 @@ Item {
             root.skin = res.skin
     }
 
+    // 命令桥：宿主操作生命周期交给 HmOp.settle，页面只管拿结果（失败与取消统一回 null）。
     function runCommand(name, args, cb) {
         const done = typeof cb === "function" ? cb : function () {}
         if (!root.plugin || typeof root.plugin.executeCommand !== "function") {
@@ -195,25 +271,7 @@ Item {
                 done(null)
                 return
             }
-            let finished = false
-            const settle = function () {
-                if (finished)
-                    return
-                finished = true
-                // 宿主操作对象可能同步完成，也可能稍后发 completed；只结算一次并断开回连，避免定时器/页面被悬挂或重复回调。
-                try { if (op.completed && typeof op.completed.disconnect === "function") op.completed.disconnect(settle) } catch (error) {}
-                if (Number(op.state) === EchoPluginOperation.Failed) {
-                    done(null)
-                    return
-                }
-                done(op.result == null ? null : op.result)
-            }
-            if (op.completed && typeof op.completed.connect === "function")
-                op.completed.connect(settle)
-            if (typeof op.state === "number" && op.state >= 2)
-                settle()
-            else if (!op.completed)
-                settle()
+            HmOp.settle(op, function (ok, result) { done(ok ? result : null) }, "succeeded")
         } catch (error) {
             done(null)
         }
@@ -231,23 +289,7 @@ Item {
 
     // 1.2.3 · 生态融合：宿主设置操作与实时观察。
     function settleOperation(op, cb) {
-        if (!op) {
-            cb(false)
-            return
-        }
-        let done = false
-        const settle = function () {
-            if (done)
-                return
-            done = true
-            cb(Number(op.state) === 2)
-        }
-        if (op.completed && typeof op.completed.connect === "function")
-            op.completed.connect(settle)
-        if (typeof op.state === "number" && op.state >= 2)
-            settle()
-        else if (!op.completed)
-            settle()
+        HmOp.settle(op, function (ok) { cb(ok) }, "succeeded")
     }
 
     function applyHostValues(domain, values) {
@@ -301,14 +343,14 @@ Item {
     // 1.2.3 · 「播放页与歌词」页要读宿主 lyrics 域来做歌词显示控件回显；
     // 「宿主联动」页读全套域。两个页面只要有一个可见就建立对应订阅，离开时全部释放。
     function tabWatchesHost(tab) {
-        return tab === 1 || tab === 4
+        return tab === 1 || tab === 3
     }
     function startLinkWatch() {
         if (!root.plugin || !root.visible || !root.tabWatchesHost(root.tab))
             return
         if (!root.hostWatching) {
             root.hostWatching = true
-            const all = root.tab === 4
+            const all = root.tab === 3
             const domains = all ? root.hostDomains : ["lyrics"]
             for (let i = 0; i < domains.length; i++) {
                 const domain = domains[i]
@@ -316,7 +358,7 @@ Item {
                 root.observeHostDomain(domain)
             }
         }
-        if (root.tab === 4)
+        if (root.tab === 3)
             root.loadLinkStatus()
     }
 
@@ -389,6 +431,53 @@ Item {
                 return qsTr("当前宿主未开放浮层材质覆盖")
         }
         return okText
+    }
+    function linkSupportKey(key) {
+        return key === "coverFallback" ? "cover" : (key === "appIcon" ? "appIcons" : "appearance")
+    }
+    function linkActive(key) {
+        const a = root.linkState && root.linkState.active ? root.linkState.active : {}
+        // 后端 linkStatus().active 的键是 hostGlass，设置项键名是 hostGlassLink；
+        // 不映射会导致浮层材质联动实际生效却一直显示「待生效」。
+        const activeKey = key === "hostGlassLink" ? "hostGlass" : key
+        return a[activeKey] === true
+    }
+    function linkStateLabel(key, label) {
+        const sk = root.linkSupportKey(key)
+        if (!root.linkSupported(sk))
+            return label + qsTr("：不支持")
+        if (!root.linkGranted(sk))
+            return label + qsTr("：未授权")
+        if (!root.linkPrefs || root.linkPrefs[key] !== true)
+            return label + qsTr("：未开启")
+        if (key === "hostGlassLink" && root.linkState && root.linkState.themeActive === false)
+            return label + qsTr("：待启用主题")
+        return label + (root.linkActive(key) ? qsTr("：已生效") : qsTr("：待生效"))
+    }
+    function linkStatusSummary() {
+        return [
+            root.linkStateLabel("coverFallback", qsTr("封面兜底")),
+            root.linkStateLabel("appIcon", qsTr("应用图标")),
+            root.linkStateLabel("hostGlassLink", qsTr("浮层材质"))
+        ].join(" · ")
+    }
+    function resetLinkDefaults() {
+        if (root.linkBusy)
+            return
+        root.linkBusy = true
+        root.runCommand("huawei.link-reset", {}, function (res) {
+            if (!root)
+                return
+            root.linkBusy = false
+            if (res && typeof res === "object") {
+                root.linkState = res
+                if (res.prefs && typeof res.prefs === "object")
+                    root.linkPrefs = res.prefs
+            } else {
+                root.loadLinkStatus()
+            }
+            root.showNotice(qsTr("已恢复默认联动设置"))
+        })
     }
 
     function hostVal(domain, key, fallback) {
@@ -470,8 +559,9 @@ Item {
         return true
     }
 
-    function patch(scope, part, attempt) {
+    function patch(scope, part, attempt, done) {
         // 本地先乐观合并一次，滑块/开关即时响应；随后等宿主落盘回执确认（或回退）。
+        const finish = typeof done === "function" ? done : null
         if (scope === "theme") {
             const next = Object.assign({}, root.theme)
             for (const k in part) next[k] = part[k]
@@ -481,11 +571,13 @@ Item {
             for (const k in part) nextS[k] = part[k]
             root.skin = nextS
         }
-        if (!root.plugin || typeof root.plugin.executeCommand !== "function")
+        if (!root.plugin || typeof root.plugin.executeCommand !== "function") {
+            if (finish) finish(false)
             return
+        }
         root.patchSeq += 1
         const token = root.patchSeq
-        root.pending = { scope: scope, part: part, token: token }
+        root.pending = { scope: scope, part: part, token: token, done: finish }
         root.pendingTries = 0
         confirmTimer.restart()
         root.runCommand("huawei.config-patch", { scope: scope, part: part }, function (res) {
@@ -502,9 +594,582 @@ Item {
             }
             if (res && res.snapshot)
                 root.applySnapshot(res.snapshot)
+            const cb = root.pending.done
             root.pending = null
             confirmTimer.stop()
+            if (cb) cb(false)
         })
+    }
+
+    // 1.2.4：整套主题预设（先写 theme，确认落盘后再写 skin，避免宿主单写队列冲突）。
+    function detectDesignPreset() {
+        const cur = {
+            redGlow: Number(root.theme && root.theme.redGlow !== undefined ? root.theme.redGlow : 45),
+            brand: root.theme && root.theme.brand !== undefined ? root.theme.brand === true : true,
+            backgroundShade: Math.round(Number(root.tv("backgroundShade", 0))),
+            transparency: Math.round(Number(root.tv("transparency", 0))),
+            windowFrosted: root.tv("windowFrosted", false) === true,
+            floatingFrosted: root.tv("floatingFrosted", false) === true,
+            matteTint: root.sv("matteTint", true) !== false,
+            coverTilt: root.sv("coverTilt", true) === true,
+            performanceMode: String(root.sv("performanceMode", "auto"))
+        }
+        const keys = ["huawei", "minimal", "saver"]
+        for (let i = 0; i < keys.length; i++) {
+            const p = root.designPresets[keys[i]]
+            if (!p) continue
+            if (Number(p.theme.redGlow) === cur.redGlow && p.theme.brand === cur.brand
+                && Math.round(Number(p.theme.backgroundShade || 0)) === cur.backgroundShade
+                && Math.round(Number(p.theme.transparency || 0)) === cur.transparency
+                && (p.theme.windowFrosted === true) === cur.windowFrosted
+                && (p.theme.floatingFrosted === true) === cur.floatingFrosted
+                && p.skin.matteTint === cur.matteTint && p.skin.coverTilt === cur.coverTilt
+                && String(p.skin.performanceMode) === cur.performanceMode)
+                return keys[i]
+        }
+        return ""
+    }
+    function applyDesignPreset(name) {
+        if (root.applyingPreset)
+            return
+        const p = root.designPresets[name]
+        if (!p)
+            return
+        root.captureUndo(qsTr("已应用整套预设，可撤销"))
+        root.applyingPreset = true
+        root.patch("theme", p.theme, 0, function () {
+            root.patch("skin", p.skin, 0, function () { root.applyingPreset = false })
+        })
+    }
+    // 1.2.4：歌词排版预设，只改歌词字号/行距/字重/字距四项。
+    function detectLyricPreset() {
+        const cur = {
+            lyricScale: Math.round(Number(root.sv("lyricScale", 120))),
+            lyricGap: Math.round(Number(root.sv("lyricGap", 130))),
+            lyricWeight: Math.round(Number(root.sv("lyricWeight", 500))),
+            lyricLetterSpacing: Number(root.sv("lyricLetterSpacing", 0))
+        }
+        const keys = ["standard", "soft", "compact"]
+        for (let i = 0; i < keys.length; i++) {
+            const p = root.lyricPresets[keys[i]]
+            if (!p) continue
+            if (p.lyricScale === cur.lyricScale && p.lyricGap === cur.lyricGap
+                && p.lyricWeight === cur.lyricWeight && Math.abs(p.lyricLetterSpacing - cur.lyricLetterSpacing) < 0.051)
+                return keys[i]
+        }
+        return ""
+    }
+    function applyLyricPreset(name) {
+        const p = root.lyricPresets[name]
+        if (!p)
+            return
+        root.captureUndo(qsTr("已应用歌词预设，可撤销"))
+        root.patch("skin", p, 0)
+    }
+    // 1.2.4 · 撤销上一次应用/恢复默认：只保留最近一次内存快照，不写存储、不新增权限。
+    function showNotice(text) {
+        root.actionNotice = text || ""
+        noticeTimer.restart()
+    }
+    function captureUndo(label) {
+        root.undoSnapshot = root.presetSnapshot()
+        root.undoLabel = label || qsTr("已更改设置，可撤销")
+        root.actionNotice = ""
+        undoTimer.restart()
+    }
+    function clearUndo() {
+        root.undoSnapshot = null
+        root.undoLabel = ""
+        undoTimer.stop()
+    }
+    function undoLastChange() {
+        if (!root.undoSnapshot || root.applyingPreset || root.presetBusy)
+            return
+        const snap = root.undoSnapshot
+        root.applyingPreset = true
+        root.patch("theme", snap.theme, 0, function (okTheme) {
+            if (!okTheme) {
+                root.applyingPreset = false
+                root.presetMessage = qsTr("撤销失败，已回读实际配置。")
+                return
+            }
+            root.patch("skin", snap.skin, 0, function (okSkin) {
+                root.applyingPreset = false
+                if (okSkin) {
+                    root.clearUndo()
+                    root.presetMessage = ""
+                    root.showNotice(qsTr("已撤销上一次更改"))
+                } else {
+                    root.presetMessage = qsTr("撤销失败，已回读实际配置。")
+                }
+            })
+        })
+    }
+    function resetThemePage() {
+        root.captureUndo(qsTr("已恢复主题氛围默认，可撤销"))
+        root.patch("theme", root.hostStandardTheme ? { redGlow: 45, brand: true } : { redGlow: 45, brand: true, colorMode: "default", backgroundShade: 0 })
+    }
+    function resetPlayerPage() {
+        root.captureUndo(qsTr("已恢复播放页与歌词默认，可撤销"))
+        root.patch("skin", {
+            matteTint: true, coverTilt: true, wheel: true,
+            lyricScale: 120, lyricGap: 130, lyricWeight: 500, lyricLetterSpacing: 0,
+            uiFontFamily: "", lyricSecondaryColor: "", lyricSecondaryUseCover: false
+        })
+    }
+    function resetPerformancePage() {
+        root.captureUndo(qsTr("已恢复性能默认，可撤销"))
+        root.patch("skin", { performanceMode: "auto" })
+    }
+
+    // ── 1.2.4 · 我的预设：保存 / 应用 / 删除主题氛围 + 播放页与歌词 + 性能组合 ──
+    function presetSnapshot() {
+        return {
+            theme: {
+                redGlow: Math.round(Number(root.tv("redGlow", 45))),
+                brand: root.tv("brand", true) === true,
+                // 0.1.17 标准项随预设一起存取，套用预设时外观模式与遮罩一并还原。
+                colorMode: String(root.tv("colorMode", "default")),
+                backgroundShade: Math.round(Number(root.tv("backgroundShade", 0))),
+                transparency: Math.round(Number(root.tv("transparency", 0))),
+                windowFrosted: root.tv("windowFrosted", false) === true,
+                floatingFrosted: root.tv("floatingFrosted", false) === true
+            },
+            skin: {
+                matteTint: root.sv("matteTint", true) !== false,
+                coverTilt: root.sv("coverTilt", true) === true,
+                wheel: root.sv("wheel", true) !== false,
+                lyricScale: Math.round(Number(root.sv("lyricScale", 120))),
+                lyricGap: Math.round(Number(root.sv("lyricGap", 130))),
+                lyricWeight: Math.round(Number(root.sv("lyricWeight", 500))),
+                lyricLetterSpacing: Number(root.sv("lyricLetterSpacing", 0)),
+                uiFontFamily: String(root.sv("uiFontFamily", "")),
+                lyricSecondaryColor: String(root.sv("lyricSecondaryColor", "")),
+                lyricSecondaryUseCover: root.sv("lyricSecondaryUseCover", false) === true,
+                performanceMode: String(root.sv("performanceMode", "auto"))
+            }
+        }
+    }
+    function presetValuesEqual(a, b) {
+        if (typeof b === "number")
+            return typeof a === "number" && Math.abs(a - b) <= 0.51
+        if (typeof b === "boolean")
+            return a === b
+        return String(a == null ? "" : a) === String(b == null ? "" : b)
+    }
+    function detectCustomPreset() {
+        const list = root.customPresets || []
+        if (list.length === 0)
+            return ""
+        const cur = root.presetSnapshot()
+        for (let i = 0; i < list.length; i++) {
+            const p = list[i]
+            if (!p || !p.theme || !p.skin)
+                continue
+            let same = true
+            for (const k in p.theme) {
+                if (!root.presetValuesEqual(cur.theme[k], p.theme[k])) { same = false; break }
+            }
+            if (same) {
+                for (const k in p.skin) {
+                    if (!root.presetValuesEqual(cur.skin[k], p.skin[k])) { same = false; break }
+                }
+            }
+            if (same)
+                return String(p.id || "")
+        }
+        return ""
+    }
+    function loadPresets() {
+        root.runCommand("huawei.preset-read", {}, function (res) {
+            if (!root)
+                return
+            root.customPresets = res && Array.isArray(res.presets) ? res.presets : []
+            root.presetsLoaded = true
+        })
+    }
+    function writePresets(list, okMessage, clearName) {
+        if (root.presetBusy)
+            return
+        root.presetBusy = true
+        root.presetMessage = ""
+        root.runCommand("huawei.preset-write", { presets: list }, function (res) {
+            if (!root)
+                return
+            root.presetBusy = false
+            if (res && res.ok === true) {
+                root.customPresets = Array.isArray(res.presets) ? res.presets : list
+                root.presetDeleteId = ""
+                root.presetOverwriteId = ""
+                root.presetRenameId = ""
+                if (clearName === true)
+                    root.presetName = ""
+                root.presetMessage = okMessage || ""
+                if (root.customPresets.length > 0) root.presetListOpen = true
+            } else {
+                root.presetMessage = qsTr("预设保存失败，请稍后重试。")
+            }
+        })
+    }
+    function uniquePresetName(base) {
+        const list = root.customPresets || []
+        const used = {}
+        for (let i = 0; i < list.length; i++)
+            used[String(list[i].name || "")] = true
+        const suffix = qsTr(" 副本")
+        const stem = String(base || qsTr("我的预设")).replace(/\s+/g, " ").trim().slice(0, Math.max(1, 24 - suffix.length))
+        let candidate = (stem + suffix).slice(0, 24)
+        if (!used[candidate])
+            return candidate
+        let n = 2
+        while (n < 100) {
+            const tail = suffix + " " + n
+            candidate = (stem.slice(0, Math.max(1, 24 - tail.length)) + tail).slice(0, 24)
+            if (!used[candidate])
+                return candidate
+            n += 1
+        }
+        return (qsTr("我的预设 ") + Date.now()).slice(0, 24)
+    }
+    function saveCurrentPreset() {
+        if (root.presetBusy || root.applyingPreset)
+            return
+        let name = String(root.presetName || "").replace(/\s+/g, " ").trim().slice(0, 24)
+        const list = (root.customPresets || []).slice()
+        // 1.2.4 终极大版本：重命名模式优先——保留原 id，只改名称。
+        if (root.presetRenameId.length > 0) {
+            const renameId = root.presetRenameId
+            if (name.length === 0) {
+                root.presetMessage = qsTr("请先输入新的预设名称。")
+                return
+            }
+            let renameIndex = -1
+            for (let i = 0; i < list.length; i++) {
+                if (String(list[i].id || "") === renameId) { renameIndex = i; break }
+            }
+            if (renameIndex < 0) {
+                root.presetRenameId = ""
+                root.presetMessage = qsTr("要改名的预设已不存在。")
+                return
+            }
+            for (let i = 0; i < list.length; i++) {
+                if (i !== renameIndex && String(list[i].name || "") === name) {
+                    root.presetMessage = qsTr("已有同名预设，请换一个名称。")
+                    return
+                }
+            }
+            list[renameIndex] = { id: renameId, name: name, theme: list[renameIndex].theme, skin: list[renameIndex].skin }
+            root.presetRenameId = ""
+            root.presetDeleteId = ""
+            root.presetOverwriteId = ""
+            root.writePresets(list, qsTr("已重命名预设为「") + name + qsTr("」"), true)
+            return
+        }
+        if (name.length === 0) {
+            let n = list.length + 1
+            const used = {}
+            for (let i = 0; i < list.length; i++) used[String(list[i].name || "")] = true
+            while (used[qsTr("我的预设 ") + n]) n += 1
+            name = qsTr("我的预设 ") + n
+        }
+        let index = -1
+        for (let i = 0; i < list.length; i++) {
+            if (String(list[i].name || "") === name) { index = i; break }
+        }
+        if (index < 0 && list.length >= 6) {
+            root.presetMessage = qsTr("最多保存 6 个预设，请先删除一个旧预设。")
+            return
+        }
+        const snap = root.presetSnapshot()
+        const preset = {
+            id: index >= 0 ? String(list[index].id || ("preset-" + Date.now())) : ("preset-" + Date.now()),
+            name: name,
+            theme: snap.theme,
+            skin: snap.skin
+        }
+        if (index >= 0)
+            list[index] = preset
+        else
+            list.push(preset)
+        root.presetDeleteId = ""
+        root.presetOverwriteId = ""
+        root.writePresets(list, index >= 0 ? qsTr("已更新预设「") + name + qsTr("」") : qsTr("已保存预设「") + name + qsTr("」"), true)
+    }
+    function applyCustomPreset(preset) {
+        if (!preset || !preset.theme || !preset.skin || root.applyingPreset || root.presetBusy)
+            return
+        root.captureUndo(qsTr("已应用预设，可撤销"))
+        root.applyingPreset = true
+        root.presetDeleteId = ""
+        root.presetOverwriteId = ""
+        root.presetRenameId = ""
+        root.presetMessage = ""
+        root.patch("theme", preset.theme, 0, function (okTheme) {
+            if (!okTheme) {
+                root.applyingPreset = false
+                root.presetMessage = qsTr("应用预设失败，已回读实际配置。")
+                return
+            }
+            root.patch("skin", preset.skin, 0, function (okSkin) {
+                root.applyingPreset = false
+                root.presetMessage = okSkin
+                        ? (qsTr("已应用预设「") + String(preset.name || "") + qsTr("」"))
+                        : qsTr("应用预设失败，已回读实际配置。")
+            })
+        })
+    }
+    // 1.2.4 终极大版本 · 预设管理 2.0：重命名（复用名称输入框）、复制副本、覆盖二次确认。
+    function startRenamePreset(preset) {
+        if (!preset || root.presetBusy || root.applyingPreset)
+            return
+        const id = String(preset.id || "")
+        if (!id)
+            return
+        if (root.presetRenameId === id) {
+            root.presetRenameId = ""
+            root.presetName = ""
+            root.presetMessage = ""
+            return
+        }
+        root.presetRenameId = id
+        root.presetName = String(preset.name || "")
+        root.presetDeleteId = ""
+        root.presetOverwriteId = ""
+        root.presetMessage = qsTr("正在改名：修改上方名称后点「保存改名」。")
+    }
+    function duplicateCustomPreset(preset) {
+        if (!preset || !preset.theme || !preset.skin || root.presetBusy || root.applyingPreset)
+            return
+        const list = (root.customPresets || []).slice()
+        if (list.length >= 6) {
+            root.presetMessage = qsTr("最多保存 6 个预设，请先删除一个旧预设。")
+            return
+        }
+        let src = -1
+        for (let i = 0; i < list.length; i++) {
+            if (String(list[i].id || "") === String(preset.id || "")) { src = i; break }
+        }
+        const name = root.uniquePresetName(String(preset.name || ""))
+        const copy = {
+            id: "preset-" + Date.now() + "-copy",
+            name: name,
+            theme: preset.theme,
+            skin: preset.skin
+        }
+        if (src >= 0)
+            list.splice(src + 1, 0, copy)
+        else
+            list.push(copy)
+        root.presetDeleteId = ""
+        root.presetOverwriteId = ""
+        root.presetRenameId = ""
+        root.writePresets(list, qsTr("已复制预设「") + name + qsTr("」"), false)
+    }
+    // 1.2.4 修订 · 用当前设置为现有预设重新拍快照（保留原 id 与名称，不新建条目）；二次点击确认覆盖。
+    function overwriteCustomPreset(preset) {
+        if (!preset || root.presetBusy || root.applyingPreset)
+            return
+        const id = String(preset.id || "")
+        if (!id)
+            return
+        if (root.presetOverwriteId !== id) {
+            root.presetOverwriteId = id
+            root.presetDeleteId = ""
+            root.presetRenameId = ""
+            root.presetMessage = qsTr("再点一次「确认覆盖」用当前设置替换预设「") + String(preset.name || "") + qsTr("」。")
+            return
+        }
+        root.presetOverwriteId = ""
+        const list = (root.customPresets || []).slice()
+        let index = -1
+        for (let i = 0; i < list.length; i++) {
+            if (String(list[i].id || "") === id) { index = i; break }
+        }
+        if (index < 0)
+            return
+        const snap = root.presetSnapshot()
+        const oldName = String(list[index].name || "")
+        list[index] = { id: id, name: oldName, theme: snap.theme, skin: snap.skin }
+        root.writePresets(list, qsTr("已用当前设置覆盖预设「") + oldName + qsTr("」"), false)
+    }
+    function deleteCustomPreset(id) {
+        if (root.presetBusy || !id)
+            return
+        if (root.presetDeleteId !== id) {
+            root.presetDeleteId = id
+            root.presetOverwriteId = ""
+            return
+        }
+        root.presetDeleteId = ""
+        const list = (root.customPresets || []).filter(function (p) { return String(p.id || "") !== String(id) })
+        root.writePresets(list, qsTr("已删除预设。"), false)
+    }
+    function presetSummary(p) {
+        if (!p || !p.theme || !p.skin)
+            return ""
+        const mode = String(p.skin.performanceMode || "auto")
+        const modeLabel = mode === "saver" ? qsTr("省电") : (mode === "smooth" ? qsTr("流畅") : qsTr("自动"))
+        const parts = [
+            qsTr("红余光 ") + String(Math.round(Number(p.theme.redGlow) || 0)),
+            p.theme.brand === true ? qsTr("品牌开") : qsTr("品牌关"),
+            qsTr("遮罩 ") + String(Math.round(Number(p.theme.backgroundShade) || 0)),
+            p.skin.matteTint === true ? qsTr("哑光") : qsTr("纯色"),
+            p.skin.coverTilt === true ? qsTr("倾斜") : qsTr("无倾斜"),
+            qsTr("字号 ") + String(Math.round(Number(p.skin.lyricScale) || 120)) + "%",
+            modeLabel
+        ]
+        if (Number(p.theme.transparency || 0) > 0)
+            parts.splice(3, 0, qsTr("通透 ") + String(Math.round(Number(p.theme.transparency) || 0)))
+        if (p.theme.windowFrosted === true || p.theme.floatingFrosted === true)
+            parts.splice(Number(p.theme.transparency || 0) > 0 ? 4 : 3, 0, qsTr("毛玻璃"))
+        return parts.join(" · ")
+    }
+
+    // ── 1.2.4 · 设置项搜索：只在多页（完整四页）入口显示 ──
+    function settingRows() {
+        return [
+            { key: "designPreset", tab: 0, title: qsTr("一键套用预设"), subtitle: qsTr("华为默认 / 通透极简 / 省电低调"), keywords: qsTr("主题 预设 整套 华为默认 通透 省电") },
+            { key: "customPresets", tab: 0, title: qsTr("我的预设"), subtitle: qsTr("保存并应用主题、播放页与性能组合"), keywords: qsTr("预设 自定义 保存 应用 删除 覆盖 改名 重命名 复制 副本 缩略 色点") },
+            { key: "colorMode", tab: 0, title: qsTr("深浅色模式"), subtitle: qsTr("主题默认 / 跟随软件设置 / 浅色 / 深色"), keywords: qsTr("深浅色 深色 浅色 暗色 日间 夜间 模式") },
+            { key: "backgroundShade", tab: 0, title: qsTr("背景遮罩"), subtitle: qsTr("主界面与播放页背景压暗程度"), keywords: qsTr("遮罩 压暗 背景 变暗 加深") },
+            { key: "redGlow", tab: 0, title: qsTr("华为红余光"), subtitle: qsTr("主题页顶部红色光晕强度"), keywords: qsTr("红光 光晕 余光 主题") },
+            { key: "brand", tab: 0, title: qsTr("品牌水印"), subtitle: qsTr("显示侧栏品牌图标与字标"), keywords: qsTr("侧栏 品牌 图标 字标") },
+            { key: "matteTint", tab: 1, title: qsTr("专辑哑光变色"), subtitle: qsTr("跟随当前专辑主色的低饱和哑光底色"), keywords: qsTr("播放页 底色 封面 哑光") },
+            { key: "coverAccentOn", tab: 1, title: qsTr("封面副色点缀"), subtitle: qsTr("用封面副色点缀进度条光晕与收藏心"), keywords: qsTr("封面 副色 取色 点缀 光晕 收藏") },
+            { key: "coverTilt", tab: 1, title: qsTr("封面倾斜与按压反馈"), subtitle: qsTr("封面的轻微倾斜与按压手感"), keywords: qsTr("封面 倾斜 按压 视差") },
+            { key: "wheel", tab: 1, title: qsTr("滚轮手势"), subtitle: qsTr("封面上下切歌，进度条快退 / 快进 5 秒"), keywords: qsTr("滚轮 鼠标 手势 切歌") },
+            { key: "lyricPosition", tab: 1, title: qsTr("歌词位置"), subtitle: qsTr("调节歌词在页面中的垂直位置"), keywords: qsTr("歌词 位置 垂直居中 对齐") },
+            { key: "hidePassed", tab: 1, title: qsTr("隐藏已播放"), subtitle: qsTr("只显示当前与后续歌词"), keywords: qsTr("歌词 已播放 隐藏") },
+            { key: "lyricSecondaryColor", tab: 1, title: qsTr("副行颜色"), subtitle: qsTr("译文、音译等副行颜色"), keywords: qsTr("歌词 译文 音译 颜色") },
+            { key: "lyricPlayedColor", tab: 1, title: qsTr("已播字色"), subtitle: qsTr("歌曲已播放部分与逐字高亮"), keywords: qsTr("歌词 已播 字色 颜色") },
+            { key: "lyricUnplayedColor", tab: 1, title: qsTr("未播字色"), subtitle: qsTr("未播放歌词的颜色"), keywords: qsTr("歌词 未播 字色 颜色") },
+            { key: "lyricPreset", tab: 1, title: qsTr("排版预设"), subtitle: qsTr("标准 / 柔和 / 紧凑"), keywords: qsTr("歌词 排版 预设 字号 行距") },
+            { key: "lyricScale", tab: 1, title: qsTr("歌词字号"), subtitle: qsTr("调节歌词文字大小"), keywords: qsTr("歌词 字号 大小") },
+            { key: "lyricGap", tab: 1, title: qsTr("歌词行距"), subtitle: qsTr("调节歌词行与行之间的距离"), keywords: qsTr("歌词 行距 间距") },
+            { key: "lyricWeight", tab: 1, title: qsTr("歌词字重"), subtitle: qsTr("常规 / 中等 / 半粗 / 粗体"), keywords: qsTr("歌词 字重 粗细 字体") },
+            { key: "lyricLetterSpacing", tab: 1, title: qsTr("歌词字距"), subtitle: qsTr("紧凑 / 标准 / 宽松 / 更宽"), keywords: qsTr("歌词 字距 间距") },
+            { key: "uiFontFamily", tab: 1, title: qsTr("播放页 / 歌词字族"), subtitle: qsTr("鸿蒙、雅黑、思源或系统字体"), keywords: qsTr("字体 字族 播放页 歌词") },
+            { key: "performanceMode", tab: 2, title: qsTr("性能档位"), subtitle: qsTr("自动 / 流畅 / 省电"), keywords: qsTr("性能 流畅 省电 自动 帧率 动态 音质") },
+            { key: "volumeFade", tab: 3, title: qsTr("音量渐变"), subtitle: qsTr("宿主音量调整渐变开关"), keywords: qsTr("音量 渐变 宿主") },
+            { key: "volumeFadeMs", tab: 3, title: qsTr("渐变时长"), subtitle: qsTr("音量渐变持续时间"), keywords: qsTr("音量 渐变 时长 毫秒") },
+            { key: "motionEnabled", tab: 3, title: qsTr("全局动效"), subtitle: qsTr("宿主全局动画与过渡效果"), keywords: qsTr("动效 动画 减少动效") },
+            { key: "dynamicAlbumCover", tab: 3, title: qsTr("歌词动态封面"), subtitle: qsTr("播放时显示封面动效"), keywords: qsTr("歌词 动态 封面 宿主") },
+            { key: "enableScale", tab: 3, title: qsTr("歌词缩放动效"), subtitle: qsTr("当前歌词行轻微放大强调"), keywords: qsTr("歌词 缩放 动效") },
+            { key: "windowFrosted", tab: 3, title: qsTr("窗口毛玻璃"), subtitle: qsTr("主窗口背景模糊透出桌面（随主题保存）"), keywords: qsTr("毛玻璃 窗口 模糊 模糊透出") },
+            { key: "floatingFrosted", tab: 3, title: qsTr("弹出层毛玻璃"), subtitle: qsTr("弹层与菜单背景模糊（随主题保存）"), keywords: qsTr("毛玻璃 浮层 弹层 菜单 模糊") },
+            { key: "miniAlwaysOnTop", tab: 3, title: qsTr("迷你歌词置顶"), subtitle: qsTr("迷你歌词窗口保持在最前"), keywords: qsTr("迷你 歌词 置顶 窗口") },
+            { key: "desktopAlwaysOnTop", tab: 3, title: qsTr("桌面歌词置顶"), subtitle: qsTr("桌面歌词窗口保持在最前"), keywords: qsTr("桌面 歌词 置顶 窗口") },
+            { key: "coverFallback", tab: 3, title: qsTr("缺封面兜底·华为红"), subtitle: qsTr("缺封面时显示华为红图标"), keywords: qsTr("封面 兜底 缺封面 华为红") },
+            { key: "appIcon", tab: 3, title: qsTr("自定义应用图标"), subtitle: qsTr("替换窗口与托盘图标"), keywords: qsTr("应用 图标 托盘 窗口") },
+            { key: "hostGlassLink", tab: 3, title: qsTr("宿主浮层材质联动"), subtitle: qsTr("主题生效时微调浮层材质"), keywords: qsTr("浮层 材质 宿主 联动 毛玻璃") },
+            { key: "linkReset", tab: 3, title: qsTr("恢复默认联动"), subtitle: qsTr("重置封面兜底、应用图标与浮层材质联动"), keywords: qsTr("联动 恢复 默认 重置 复位 状态 封面 图标 材质") }
+        ]
+    }
+    function filterSettings(query) {
+        const q = String(query || "").trim().toLowerCase()
+        if (q.length === 0)
+            return []
+        const tokens = q.split(/\s+/).filter(function (t) { return t.length > 0 })
+        const rows = root.settingRows()
+        const out = []
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i]
+            const hay = [row.title, row.subtitle, row.keywords].join(" ").toLowerCase()
+            let ok = true
+            for (let j = 0; j < tokens.length; j++) {
+                if (hay.indexOf(tokens[j]) < 0) { ok = false; break }
+            }
+            if (ok)
+                out.push(row)
+        }
+        return out
+    }
+    function findSettingItem(item, key) {
+        if (!item)
+            return null
+        if (item.objectName === "setting-" + key)
+            return item
+        const kids = item.children || []
+        for (let i = 0; i < kids.length; i++) {
+            const hit = root.findSettingItem(kids[i], key)
+            if (hit)
+                return hit
+        }
+        return null
+    }
+    function jumpToSetting(row) {
+        if (!row)
+            return
+        if (root.allowedTabs.indexOf(Number(row.tab)) < 0)
+            return
+        root.searchQuery = ""
+        root.tab = Number(row.tab)
+        root.highlightKey = String(row.key || "")
+        highlightTimer.restart()
+        Qt.callLater(function () {
+            if (!root)
+                return
+            const target = root.findSettingItem(contentHost, row.key)
+            if (!target)
+                return
+            const p = target.mapToItem(mainCol, 0, 0)
+            flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), p.y - 96))
+        })
+    }
+    function clearSearch() {
+        root.searchQuery = ""
+        root.searchIndex = 0
+    }
+    function moveSearchSelection(delta) {
+        const n = root.searchResults.length
+        if (n <= 0) {
+            root.searchIndex = 0
+            return
+        }
+        root.searchIndex = ((root.searchIndex + delta) % n + n) % n
+    }
+    function jumpToSelectedSearch() {
+        const n = root.searchResults.length
+        if (n <= 0)
+            return
+        const idx = Math.max(0, Math.min(n - 1, root.searchIndex))
+        root.jumpToSetting(root.searchResults[idx])
+    }
+
+    Timer {
+        id: highlightTimer
+        interval: 1900
+        repeat: false
+        onTriggered: root.highlightKey = ""
+    }
+    Timer {
+        id: undoTimer
+        interval: 10000
+        repeat: false
+        onTriggered: {
+            root.undoSnapshot = null
+            root.undoLabel = ""
+        }
+    }
+    Timer {
+        id: noticeTimer
+        interval: 3500
+        repeat: false
+        onTriggered: root.actionNotice = ""
+    }
+    Timer {
+        interval: 3200
+        running: root.presetDeleteId.length > 0 || root.presetOverwriteId.length > 0
+        onTriggered: {
+            root.presetDeleteId = ""
+            root.presetOverwriteId = ""
+        }
+    }
+
+    Timer {
+        interval: 4000
+        running: root.applyingPreset
+        onTriggered: root.applyingPreset = false
     }
 
     Timer {
@@ -516,7 +1181,7 @@ Item {
             const p = root.pending
             if (!p)
                 return
-            root.patch(p.scope, p.part, attempt)
+            root.patch(p.scope, p.part, attempt, p.done)
         }
     }
 
@@ -548,6 +1213,7 @@ Item {
                     root.applySnapshot(res)
                     root.pending = null
                     stop()
+                    if (p.done) p.done(true)
                     return
                 }
                 if (!res || tries >= 22) {
@@ -555,6 +1221,7 @@ Item {
                         root.applySnapshot(res)
                     root.pending = null
                     stop()
+                    if (p.done) p.done(false)
                 }
             })
         }
@@ -563,10 +1230,12 @@ Item {
     Component.onCompleted: {
         root.tab = root.initialTab
         root.loadConfig()
+        root.loadPresets()
         if (root.visible && root.tabWatchesHost(root.tab))
             root.startLinkWatch()
     }
     Component.onDestruction: root.stopHostWatch()
+    onSearchQueryChanged: root.searchIndex = 0
     // 页面会被宿主复用：从设置面板或播放页改过配置后再回到本页，重新拉一次快照避免显示旧值。
     onVisibleChanged: {
         if (root.visible) {
@@ -578,6 +1247,8 @@ Item {
         }
     }
     onTabChanged: {
+        // 1.2.4：切页回到该页顶部，避免沿用上一页的滚动位置导致内容错位。
+        if (flick) flick.contentY = 0
         // 从歌词显示页切到宿主联动页时要换成全套域订阅，先释放再按当前页重建。
         root.stopHostWatch()
         if (root.visible && root.tabWatchesHost(root.tab))
@@ -591,49 +1262,9 @@ Item {
         onTriggered: if (root.visible && !root.loaded) root.loadConfig()
     }
 
-    // ── 可复用小控件（内联组件，共享 root 作用域） ──
+    // ── 外观中心可复用组件已拆至同目录 Center*.qml，经 host 属性读取 root 状态 ──
     // 鸿蒙 7 风线性图标（华为红描边），按名加载 assets/ 下的 SVG。
-    component CenterIcon: Image {
-        property string name: ""
-        width: 20
-        height: 20
-        visible: name.length > 0
-        source: name.length > 0 ? Qt.resolvedUrl("../assets/" + name + ".svg") : ""
-        fillMode: Image.PreserveAspectFit
-        smooth: true
-        Accessible.ignored: true
-    }
-
-    // 分组卡片：对应鸿蒙 7 设置页里一张圆角大卡包住一组条目。
-    component CenterCard: Rectangle {
-        id: ccd
-        default property alias content: cbody.data
-        property alias spacing: cbody.spacing
-        width: parent ? parent.width : 0
-        height: cbody.implicitHeight + 40
-        radius: root.flatSurface ? 0 : 20
-        color: root.flatSurface ? "transparent" : (root.dark ? "#12ffffff" : "#ffffff")
-        border.width: root.flatSurface ? 0 : 1
-        border.color: root.dark ? "#1cffffff" : "#1a000000"
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            visible: root.flatSurface
-            color: root.dark ? "#1effffff" : "#14000000"
-        }
-        Column {
-            id: cbody
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.leftMargin: 20
-            anchors.rightMargin: 20
-            anchors.topMargin: 14
-            spacing: 2
-        }
-    }
+    // CenterIcon 已拆至 CenterIcon.qml
 
     // 1.2.3：外观中心支持 Tab 聚焦 + ←/→/Home/End 切换，不再只有鼠标可点。
     function stepTab(dir) {
@@ -645,433 +1276,12 @@ Item {
         root.tab = m[(idx + dir + m.length) % m.length].tab
     }
 
-    component CenterSwitch: Item {
-        id: csw
-        property string icon: ""
-        property string title: ""
-        property string subtitle: ""
-        property bool checked: false
-        signal toggle(bool next)
-        width: parent ? parent.width : 0
-        height: csw.subtitle.length > 0 ? Math.max(58, 32 + swSub.implicitHeight + 10) : 48
-        opacity: csw.enabled ? 1 : 0.42
-        activeFocusOnTab: csw.enabled
-        Accessible.role: Accessible.CheckBox
-        Accessible.name: csw.title
-        Accessible.description: csw.subtitle
-        Accessible.checked: csw.checked
-        Accessible.onPressAction: if (csw.enabled) csw.toggle(!csw.checked)
-        Keys.onPressed: function (event) {
-            if (!csw.enabled) return
-            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                event.accepted = true
-                csw.toggle(!csw.checked)
-            }
-        }
-        CenterIcon {
-            id: swIcon
-            name: csw.icon
-            x: 0
-            y: csw.subtitle.length > 0 ? 9 : 14
-        }
-        Label {
-            anchors.left: swIcon.visible ? swIcon.right : parent.left
-            anchors.leftMargin: swIcon.visible ? 12 : 0
-            anchors.right: swBox.left
-            anchors.rightMargin: 16
-            anchors.top: parent.top
-            anchors.topMargin: csw.subtitle.length > 0 ? 9 : 0
-            anchors.bottom: csw.subtitle.length > 0 ? undefined : parent.bottom
-            verticalAlignment: Text.AlignVCenter
-            text: csw.title
-            color: root.fg
-            elide: Text.ElideRight
-            font: root.hmFont(14, Theme.mediumWeight)
-        }
-        Label {
-            id: swSub
-            visible: csw.subtitle.length > 0
-            anchors.left: swIcon.visible ? swIcon.right : parent.left
-            anchors.leftMargin: swIcon.visible ? 12 : 0
-            anchors.right: swBox.left
-            anchors.rightMargin: 16
-            anchors.top: parent.top
-            anchors.topMargin: 32
-            text: csw.subtitle
-            color: root.sub
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
-            font: root.hmFont(11, Theme.regularWeight)
-        }
-        Rectangle {
-            id: swBox
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            width: 44
-            height: 26
-            radius: 13
-            color: csw.checked ? root.accentRed : (root.dark ? "#28ffffff" : "#22000000")
-            Behavior on color { ColorAnimation { duration: motion.fast } }
-            Rectangle {
-                width: 20
-                height: 20
-                radius: 10
-                y: 3
-                x: csw.checked ? 21 : 3
-                color: "#ffffff"
-                Behavior on x { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-            }
-        Rectangle {
-                id: switcherRing
-                anchors.fill: swBox
-                anchors.margins: -4
-                radius: 17
-                color: "transparent"
-                border.width: 1.5
-                border.color: root.accentRed
-                visible: csw.activeFocus
-                Accessible.ignored: true
-            }
-        }
-        MouseArea {
-            anchors.fill: parent
-            enabled: csw.enabled
-            cursorShape: Qt.PointingHandCursor
-            onPressed: csw.forceActiveFocus()
-            onClicked: csw.toggle(!csw.checked)
-        }
-    }
 
-    component CenterChips: Item {
-        id: cch
-        property string icon: ""
-        property string title: ""
-        property string subtitle: ""
-        property var options: []
-        property string value: ""
-        signal pick(string next)
-        Accessible.role: Accessible.Grouping
-        Accessible.name: cch.title
-        width: parent ? parent.width : 0
-        height: 94
-        CenterIcon {
-            id: chIcon
-            name: cch.icon
-            x: 0
-            y: 2
-        }
-        Label {
-            anchors.left: chIcon.visible ? chIcon.right : parent.left
-            anchors.leftMargin: chIcon.visible ? 12 : 0
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 1
-            text: cch.title
-            color: root.fg
-            font: root.hmFont(14, Theme.mediumWeight)
-        }
-        Label {
-            visible: cch.subtitle.length > 0
-            anchors.left: chIcon.visible ? chIcon.right : parent.left
-            anchors.leftMargin: chIcon.visible ? 12 : 0
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.topMargin: 25
-            text: cch.subtitle
-            color: root.sub
-            elide: Text.ElideRight
-            font: root.hmFont(11, Theme.regularWeight)
-        }
-        Row {
-            anchors.left: parent.left
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 2
-            spacing: 8
-            Repeater {
-                model: cch.options
-                delegate: Rectangle {
-                    id: optChip
-                    required property var modelData
-                    readonly property bool selected: cch.value === modelData.value
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.name: optChip.modelData.label
-                    Accessible.checked: optChip.selected
-                    Accessible.onPressAction: cch.pick(optChip.modelData.value)
-                    Keys.onPressed: function (event) {
-                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            event.accepted = true
-                            cch.pick(optChip.modelData.value)
-                        }
-                    }
-                    width: chipLabel.implicitWidth + 26
-                    height: 30
-                    radius: 15
-                    border.width: optChip.activeFocus ? 2 : 1
-                    border.color: optChip.activeFocus ? root.accentRed : (selected ? root.accentRed : (root.dark ? "#26ffffff" : "#1c000000"))
-                    color: optHover.pressed ? "#33f04438" : (selected ? Qt.rgba(root.accentRed.r, root.accentRed.g, root.accentRed.b, root.dark ? 0.34 : 0.16) : (optHover.containsMouse ? (root.dark ? "#1effffff" : "#10000000") : "transparent"))
-                    Behavior on color { ColorAnimation { duration: motion.fast } }
-                    Label {
-                        id: chipLabel
-                        anchors.centerIn: parent
-                        text: optChip.modelData.label
-                        color: optChip.selected ? root.accentRed : root.sub
-                        font: root.hmFont(12, optChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
-                    }
-                    MouseArea {
-                        id: optHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: optChip.forceActiveFocus()
-                        onClicked: cch.pick(optChip.modelData.value)
-                    }
-                }
-            }
-        }
-    }
+    // 1.2.4 · 分区恢复默认按钮：只重置当前标签页对应的插件配置，不动其他页面。
+    // 宿主注入的主题设置 / 播放页皮肤设置面板底部已有宿主自带的「恢复主题默认 / 恢复默认」，
+    // 插件仅在独立设置弹窗（hostPanel=false）显示分区重置，避免宿主面板里出现重复的恢复按钮。
+    // CenterResetButton 已拆至 CenterResetButton.qml
 
-    // 1.2.3：单行选项（标题在左、胶囊在右），用于外观中心歌词页的字重/字距——
-    // 比双行 CenterChips 更紧凑，和其他设置行保持同一水平基线，避免歌词页被撑得过高。
-    component CenterChoiceRow: Item {
-        id: ccr
-        property string icon: ""
-        property string title: ""
-        property string subtitle: ""
-        property var options: []
-        property string value: ""
-        signal pick(string next)
-        width: parent ? parent.width : 0
-        // 窄面板（播放页右侧皮肤设置）自动改为「标题在上、选项在下」，避免标题被选项胶囊挤到只剩一个字。
-        readonly property bool narrow: width > 0 && width < 500
-        height: ccr.narrow
-                ? (ccr.subtitle.length > 0 ? 84 : 68)
-                : (ccr.subtitle.length > 0 ? 58 : 48)
-        CenterIcon {
-            id: crIcon
-            name: ccr.icon
-            x: 0
-            y: ccr.narrow ? (ccr.subtitle.length > 0 ? 9 : 11) : (ccr.subtitle.length > 0 ? 18 : 14)
-        }
-        Label {
-            id: crTitle
-            anchors.left: crIcon.visible ? crIcon.right : parent.left
-            anchors.leftMargin: crIcon.visible ? 12 : 0
-            anchors.right: ccr.narrow ? parent.right : crRow.left
-            anchors.rightMargin: ccr.narrow ? 0 : 12
-            anchors.verticalCenter: (!ccr.narrow && ccr.subtitle.length === 0) ? parent.verticalCenter : undefined
-            anchors.top: (ccr.narrow || ccr.subtitle.length > 0) ? parent.top : undefined
-            anchors.topMargin: ccr.narrow ? 7 : 9
-            text: ccr.title
-            color: root.fg
-            elide: Text.ElideRight
-            font: root.hmFont(14, Theme.mediumWeight)
-        }
-        Label {
-            visible: ccr.subtitle.length > 0
-            anchors.left: crTitle.left
-            anchors.right: crTitle.right
-            anchors.top: crTitle.bottom
-            anchors.topMargin: 2
-            text: ccr.subtitle
-            color: root.sub
-            elide: Text.ElideRight
-            font: root.hmFont(11, Theme.regularWeight)
-        }
-        Row {
-            id: crRow
-            anchors.left: ccr.narrow ? crTitle.left : undefined
-            anchors.right: ccr.narrow ? undefined : parent.right
-            anchors.top: ccr.narrow ? parent.top : undefined
-            anchors.topMargin: ccr.narrow ? (ccr.subtitle.length > 0 ? 48 : 32) : 0
-            anchors.verticalCenter: ccr.narrow ? undefined : parent.verticalCenter
-            spacing: 6
-            Repeater {
-                model: ccr.options
-                delegate: Rectangle {
-                    id: crChip
-                    required property var modelData
-                    readonly property bool selected: ccr.value === String(modelData.value)
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.name: crChip.modelData.label
-                    Accessible.checked: crChip.selected
-                    Accessible.onPressAction: ccr.pick(String(crChip.modelData.value))
-                    Keys.onPressed: function (event) {
-                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            event.accepted = true
-                            ccr.pick(String(crChip.modelData.value))
-                        }
-                    }
-                    width: crLabel.implicitWidth + 22
-                    height: 28
-                    radius: 14
-                    border.width: crChip.activeFocus ? 2 : 1
-                    border.color: crChip.activeFocus ? root.accentRed : (selected ? root.accentRed : (root.dark ? "#26ffffff" : "#1c000000"))
-                    color: crHover.pressed ? "#33f04438" : (selected ? Qt.rgba(root.accentRed.r, root.accentRed.g, root.accentRed.b, root.dark ? 0.34 : 0.16) : (crHover.containsMouse ? (root.dark ? "#1effffff" : "#10000000") : "transparent"))
-                    Behavior on color { ColorAnimation { duration: motion.fast } }
-                    Label {
-                        id: crLabel
-                        anchors.centerIn: parent
-                        text: crChip.modelData.label
-                        color: crChip.selected ? root.accentRed : root.sub
-                        font: root.hmFont(12, crChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
-                    }
-                    MouseArea {
-                        id: crHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: crChip.forceActiveFocus()
-                        onClicked: ccr.pick(String(crChip.modelData.value))
-                    }
-                }
-            }
-        }
-    }
-
-    // 1.2.3 · 歌词显示字色行：标题在左，「恢复默认 + 更改(带色块)」在右，对应宿主歌词设置的同一套操作；
-    // 窄面板（播放页皮肤设置抽屉）自动改为「标题/说明在上、按钮在下」两行布局，避免标题被按钮挤掉。
-    component CenterColorRow: Item {
-        id: ccr
-        property string icon: ""
-        property string title: ""
-        property string subtitle: ""
-        property color swatch: "#ffffff"
-        signal reset()
-        signal pick()
-        width: parent ? parent.width : 0
-        readonly property bool narrow: width > 0 && width < 500
-        height: ccr.narrow
-                ? (ccr.subtitle.length > 0 ? 96 : 76)
-                : (ccr.subtitle.length > 0 ? 58 : 48)
-        CenterIcon {
-            id: colorIcon
-            name: ccr.icon
-            x: 0
-            y: ccr.narrow ? (ccr.subtitle.length > 0 ? 9 : 11) : (ccr.subtitle.length > 0 ? 11 : 14)
-        }
-        Column {
-            anchors.left: colorIcon.visible ? colorIcon.right : parent.left
-            anchors.leftMargin: colorIcon.visible ? 12 : 0
-            anchors.right: ccr.narrow ? parent.right : colorButtons.left
-            anchors.rightMargin: ccr.narrow ? 0 : 12
-            anchors.top: ccr.narrow ? parent.top : undefined
-            anchors.topMargin: ccr.narrow ? 8 : 0
-            anchors.verticalCenter: ccr.narrow ? undefined : parent.verticalCenter
-            spacing: 2
-            Label {
-                width: parent.width
-                text: ccr.title
-                color: root.fg
-                elide: Text.ElideRight
-                font: root.hmFont(14, Theme.mediumWeight)
-            }
-            Label {
-                width: parent.width
-                visible: ccr.subtitle.length > 0
-                text: ccr.subtitle
-                color: root.sub
-                wrapMode: Text.Wrap
-                maximumLineCount: ccr.narrow ? 2 : 1
-                elide: Text.ElideRight
-                font: root.hmFont(11, Theme.regularWeight)
-            }
-        }
-        Row {
-            id: colorButtons
-            anchors.right: parent.right
-            anchors.rightMargin: 0
-            anchors.bottom: ccr.narrow ? parent.bottom : undefined
-            anchors.bottomMargin: ccr.narrow ? 10 : 0
-            anchors.verticalCenter: ccr.narrow ? undefined : parent.verticalCenter
-            spacing: 8
-            Rectangle {
-                id: resetBtn
-                width: resetLabel.implicitWidth + 28
-                height: 32
-                radius: 10
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Button
-                Accessible.name: ccr.title + qsTr("恢复默认")
-                Accessible.onPressAction: ccr.reset()
-                color: resetHover.pressed ? "#33f04438" : (resetHover.containsMouse ? (root.dark ? "#24ffffff" : "#14000000") : (root.dark ? "#19ffffff" : "#0d000000"))
-                border.width: resetBtn.activeFocus ? 2 : 1
-                border.color: resetBtn.activeFocus ? root.accentRed : (root.dark ? "#22ffffff" : "#18000000")
-                Behavior on color { ColorAnimation { duration: motion.fast } }
-                Keys.onPressed: function (event) {
-                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        event.accepted = true
-                        ccr.reset()
-                    }
-                }
-                Label {
-                    id: resetLabel
-                    anchors.centerIn: parent
-                    text: qsTr("恢复默认")
-                    color: root.fg
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                MouseArea {
-                    id: resetHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onPressed: resetBtn.forceActiveFocus()
-                    onClicked: ccr.reset()
-                }
-            }
-            Rectangle {
-                id: pickBtn
-                width: pickBody.implicitWidth + 28
-                height: 32
-                radius: 10
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Button
-                Accessible.name: ccr.title + qsTr("更改")
-                Accessible.onPressAction: ccr.pick()
-                color: pickHover.pressed ? "#33f04438" : (pickHover.containsMouse ? (root.dark ? "#24ffffff" : "#14000000") : (root.dark ? "#19ffffff" : "#0d000000"))
-                border.width: pickBtn.activeFocus ? 2 : 1
-                border.color: pickBtn.activeFocus ? root.accentRed : (root.dark ? "#22ffffff" : "#18000000")
-                Behavior on color { ColorAnimation { duration: motion.fast } }
-                Keys.onPressed: function (event) {
-                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        event.accepted = true
-                        ccr.pick()
-                    }
-                }
-                Row {
-                    id: pickBody
-                    anchors.centerIn: parent
-                    spacing: 8
-                    Label {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("更改")
-                        color: root.fg
-                        font: root.hmFont(12, Theme.mediumWeight)
-                    }
-                    Rectangle {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 22
-                        height: 22
-                        radius: 7
-                        color: ccr.swatch
-                        border.width: 1
-                        border.color: root.dark ? "#33ffffff" : "#33000000"
-                    }
-                }
-                MouseArea {
-                    id: pickHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onPressed: pickBtn.forceActiveFocus()
-                    onClicked: ccr.pick()
-                }
-            }
-        }
-    }
 
     Item {
         id: backdrop
@@ -1082,9 +1292,9 @@ Item {
             visible: false
             radius: 20
             clip: true
-            color: root.dark ? "#141012" : "#f6f2f3"
+            color: style.palPageBg
             border.width: 1
-            border.color: root.dark ? "#1cffffff" : "#1a000000"
+            border.color: style.palCardBorder
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -1092,7 +1302,7 @@ Item {
                 height: 200
                 visible: false
                 gradient: Gradient {
-                    GradientStop { position: 0; color: root.dark ? "#33f04438" : "#1ff04438" }
+                    GradientStop { position: 0; color: style.palAccentWashStrong }
                     GradientStop { position: 1; color: "#00f04438" }
                 }
             }
@@ -1100,7 +1310,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             visible: !root.embedded
-            color: root.dark ? "#141012" : "#f6f2f3"
+            color: style.palPageBg
         }
         Rectangle {
             anchors.left: parent.left
@@ -1109,7 +1319,7 @@ Item {
             visible: !root.embedded
             height: 200
             gradient: Gradient {
-                GradientStop { position: 0; color: root.dark ? "#33f04438" : "#1ff04438" }
+                GradientStop { position: 0; color: style.palAccentWashStrong }
                 GradientStop { position: 1; color: "#00f04438" }
             }
         }
@@ -1150,74 +1360,365 @@ Item {
                         font: root.hmFont(26, Theme.boldWeight)
                     }
                     Label {
-                        text: qsTr("主题氛围、播放页与歌词、性能、快捷键与宿主联动的统一设置入口，改动实时写入插件设置。")
+                        text: qsTr("主题氛围、播放页与歌词、性能与宿主联动的统一设置入口，改动实时写入插件设置。")
                         color: root.sub
                         font: root.hmFont(12, Theme.regularWeight)
                     }
                 }
             }
 
-            // 统一外观中心的五页标签：宽度足够（640 弹窗）时单行；播放页 360 抽屉内自动换行，不横向溢出。
-            Flow {
+            // 1.2.4 · 宿主原生风格页签：去掉分段容器与红色胶囊，改为纯文字 + 选中项底部红线，
+            // 和宿主主题设置里的通透观感保持一致。
+            Item {
                 id: tabBar
                 visible: root.allowedTabs.length > 1
                 width: parent.width
-                spacing: 8
-                Repeater {
-                    model: root.tabModel
-                    delegate: Rectangle {
-                        id: tabChip
-                        required property var modelData
-                        readonly property bool selected: root.tab === tabChip.modelData.tab
-                        activeFocusOnTab: true
-                        Accessible.role: Accessible.PageTab
-                        Accessible.name: tabChip.modelData.label
-                        Accessible.selected: tabChip.selected
-                        Accessible.onPressAction: root.tab = tabChip.modelData.tab
-                        Keys.onPressed: function (event) {
-                            if (event.key === Qt.Key_Left) { event.accepted = true; root.stepTab(-1) }
-                            else if (event.key === Qt.Key_Right) { event.accepted = true; root.stepTab(1) }
-                            else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                event.accepted = true; root.tab = tabChip.modelData.tab
+                height: 42
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: root.dark ? "#16ffffff" : "#10000000"
+                }
+                Row {
+                    id: tabRow
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    spacing: 26
+                    Repeater {
+                        model: root.tabModel
+                        delegate: Item {
+                            id: tabChip
+                            required property var modelData
+                            readonly property bool selected: root.tab === tabChip.modelData.tab
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: tabChip.modelData.label
+                            Accessible.selected: tabChip.selected
+                            Accessible.onPressAction: root.tab = tabChip.modelData.tab
+                            Keys.onPressed: function (event) {
+                                if (event.key === Qt.Key_Left) { event.accepted = true; root.stepTab(-1) }
+                                else if (event.key === Qt.Key_Right) { event.accepted = true; root.stepTab(1) }
+                                else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    event.accepted = true
+                                    root.tab = tabChip.modelData.tab
+                                }
                             }
-                        }
-                        width: tabLabel.implicitWidth + 30
-                        height: 32
-                        radius: 16
-                        color: tabHover.pressed ? "#33f04438" : (selected ? root.accentRed : (tabHover.containsMouse ? (root.dark ? "#1effffff" : "#10000000") : "transparent"))
-                        border.width: tabChip.activeFocus && !selected ? 2 : (selected ? 0 : 1)
-                        border.color: tabChip.activeFocus ? root.accentRed : (root.dark ? "#26ffffff" : "#1c000000")
-                        Behavior on color { ColorAnimation { duration: motion.fast } }
-                        Label {
-                            id: tabLabel
-                            anchors.centerIn: parent
-                            text: tabChip.modelData.label
-                            color: tabChip.selected ? "#ffffff" : root.sub
-                            font: root.hmFont(13, tabChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
-                        }
-                        MouseArea {
-                            id: tabHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onPressed: tabChip.forceActiveFocus()
-                            onClicked: root.tab = tabChip.modelData.tab
+                            width: tabLabel.implicitWidth + 10
+                            height: 42
+                            Label {
+                                id: tabLabel
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tabChip.modelData.label
+                                color: tabChip.selected ? root.fg : root.sub
+                                font: root.hmFont(14, tabChip.selected ? Theme.semiboldWeight : Theme.regularWeight)
+                            }
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: tabChip.selected ? tabLabel.implicitWidth + 6 : 0
+                                height: 2
+                                radius: 1
+                                color: root.accentRed
+                                Behavior on width { enabled: root.motionAllowed; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.topMargin: 3
+                                anchors.bottomMargin: 5
+                                radius: 8
+                                color: "transparent"
+                                border.width: 1.5
+                                border.color: root.accentRed
+                                visible: tabChip.activeFocus && !tabChip.selected
+                                Accessible.ignored: true
+                            }
+                            MouseArea {
+                                id: tabHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onPressed: tabChip.forceActiveFocus()
+                                onClicked: root.tab = tabChip.modelData.tab
+                            }
                         }
                     }
                 }
             }
 
-            Rectangle {
+            // 1.2.4 · 设置项搜索：完整四页弹窗显示；单页嵌入入口（主题设置 / 皮肤设置）自动隐藏。
+            Item {
+                id: searchBox
                 visible: root.allowedTabs.length > 1
                 width: parent.width
-                height: 1
-                color: root.dark ? "#1effffff" : "#14000000"
+                height: 40
+                Rectangle {
+                    id: searchBg
+                    anchors.fill: parent
+                    radius: 10
+                    color: root.dark ? "#2a2a2d" : "#ececee"
+                    border.width: searchInput.activeFocus ? 1.5 : 0
+                    border.color: root.accentRed
+                }
+                Shortcut {
+                    sequence: "Ctrl+F"
+                    enabled: root.visible && root.allowedTabs.length > 1
+                    onActivated: {
+                        searchInput.forceActiveFocus()
+                        searchInput.selectAll()
+                    }
+                }
+                CenterIcon {
+                    id: searchIcon
+                    name: "icon-search-red"
+                    anchors.left: parent.left
+                    anchors.leftMargin: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Label {
+                    visible: root.searchQuery.length === 0
+                    anchors.left: searchIcon.right
+                    anchors.leftMargin: 8
+                    anchors.right: parent.right
+                    anchors.rightMargin: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("搜索外观设置，例如「歌词」「音质」「省电」")
+                    color: root.sub
+                    elide: Text.ElideRight
+                    font: root.hmFont(13, Theme.regularWeight)
+                }
+                TextInput {
+                    id: searchInput
+                    anchors.left: searchIcon.right
+                    anchors.leftMargin: 8
+                    anchors.right: clearSearchBtn.left
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.searchQuery
+                    color: root.fg
+                    selectionColor: root.accentRed
+                    selectedTextColor: "#ffffff"
+                    selectByMouse: true
+                    clip: true
+                    font: root.hmFont(13, Theme.mediumWeight)
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: qsTr("搜索外观设置")
+                    Accessible.description: qsTr("输入关键词筛选全部设置，上下方向键选择，回车跳转")
+                    onTextChanged: if (root.searchQuery !== text) root.searchQuery = text
+                    Keys.onPressed: function (event) {
+                        if (event.key === Qt.Key_Escape) {
+                            event.accepted = true
+                            root.clearSearch()
+                        } else if (event.key === Qt.Key_Down) {
+                            event.accepted = true
+                            root.moveSearchSelection(1)
+                        } else if (event.key === Qt.Key_Up) {
+                            event.accepted = true
+                            root.moveSearchSelection(-1)
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            event.accepted = true
+                            root.jumpToSelectedSearch()
+                        }
+                    }
+                }
+                Rectangle {
+                    id: clearSearchBtn
+                    visible: root.searchQuery.length > 0
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 24
+                    height: 24
+                    radius: 12
+                    color: (clearSearchHover.containsMouse || clearSearchHover.activeFocus) ? (root.dark ? "#2affffff" : "#14000000") : "transparent"
+                    border.width: clearSearchHover.activeFocus ? 1.5 : 0
+                    border.color: root.accentRed
+                    Label {
+                        anchors.centerIn: parent
+                        text: "×"
+                        color: root.sub
+                        font: root.hmFont(16, Theme.mediumWeight)
+                    }
+                    MouseArea {
+                        id: clearSearchHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        activeFocusOnTab: visible
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("清空搜索")
+                        Accessible.onPressAction: root.clearSearch()
+                        Keys.onPressed: function (event) {
+                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                event.accepted = true
+                                root.clearSearch()
+                                searchInput.forceActiveFocus()
+                            }
+                        }
+                        onPressed: clearSearchHover.forceActiveFocus()
+                        onClicked: {
+                            root.clearSearch()
+                            searchInput.forceActiveFocus()
+                        }
+                    }
+                }
+            }
+
+            // 1.2.4 模块升级 · 全局轻提示 / 撤销条：应用预设或恢复默认后 10 秒内可一键撤销。
+            Rectangle {
+                id: undoBar
+                visible: root.undoSnapshot !== null || root.actionNotice.length > 0
+                width: parent.width
+                height: visible ? 40 : 0
+                radius: 12
+                color: root.dark ? "#1affffff" : "#0df04438"
+                border.width: 1
+                border.color: root.accentRed
+                Label {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 14
+                    anchors.right: undoBtn.left
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.undoSnapshot !== null ? root.undoLabel : root.actionNotice
+                    color: root.fg
+                    elide: Text.ElideRight
+                    font: root.hmFont(12, Theme.mediumWeight)
+                }
+                EchoSoftButton {
+                    id: undoBtn
+                    visible: root.undoSnapshot !== null
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: EchoControlSize.Compact
+                    accent: true
+                    colors: Theme.floating
+                    text: qsTr("撤销")
+                    enabled: !root.applyingPreset && !root.presetBusy
+                    Accessible.name: qsTr("撤销上一次更改")
+                    onClicked: root.undoLastChange()
+                }
+            }
+
+            // 搜索结果列表：只在输入关键词时替换下方四页内容。
+            Column {
+                id: searchResultsCol
+                visible: root.allowedTabs.length > 1 && root.searchQuery.trim().length > 0
+                width: parent.width
+                spacing: 8
+                Label {
+                    visible: root.searchResults.length > 0
+                    text: qsTr("找到 ") + root.searchResults.length + qsTr(" 项设置 · ↑↓ 选择，回车跳转")
+                    color: root.sub
+                    font: root.hmFont(12, Theme.mediumWeight)
+                }
+                CenterCard {
+                    host: root
+                    visible: root.searchResults.length === 0
+                    Label {
+                        width: parent.width
+                        text: qsTr("没有找到匹配的设置，换个关键词试试，例如「歌词」「音量」「毛玻璃」。")
+                        color: root.sub
+                        wrapMode: Text.Wrap
+                        font: root.hmFont(13, Theme.regularWeight)
+                    }
+                }
+                Repeater {
+                    model: root.searchResults
+                    delegate: Rectangle {
+                        id: resultRow
+                        required property var modelData
+                        required property int index
+                        readonly property bool selected: index === root.searchIndex
+                        width: searchResultsCol.width
+                        height: 56
+                        radius: 10
+                        color: resultRow.selected || resultHover.containsMouse
+                               ? (root.dark ? "#18ffffff" : "#0df04438")
+                               : "transparent"
+                        border.width: resultRow.activeFocus ? 1.5 : 0
+                        border.color: root.accentRed
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.selected: resultRow.selected
+                        Accessible.name: resultRow.modelData.title + qsTr("，位于") + (root.tabNames[resultRow.modelData.tab] || "")
+                        Accessible.onPressAction: root.jumpToSetting(resultRow.modelData)
+                        Keys.onPressed: function (event) {
+                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                event.accepted = true
+                                root.jumpToSetting(resultRow.modelData)
+                            } else if (event.key === Qt.Key_Down) {
+                                event.accepted = true
+                                root.searchIndex = (resultRow.index + 1) % Math.max(1, root.searchResults.length)
+                            } else if (event.key === Qt.Key_Up) {
+                                event.accepted = true
+                                root.searchIndex = (resultRow.index - 1 + Math.max(1, root.searchResults.length)) % Math.max(1, root.searchResults.length)
+                            } else if (event.key === Qt.Key_Escape) {
+                                event.accepted = true
+                                root.clearSearch()
+                                searchInput.forceActiveFocus()
+                            }
+                        }
+                        Column {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 18
+                            anchors.right: resultTabChip.left
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Label {
+                                width: parent.width
+                                text: resultRow.modelData.title
+                                color: root.fg
+                                elide: Text.ElideRight
+                                font: root.hmFont(14, Theme.mediumWeight)
+                            }
+                            Label {
+                                width: parent.width
+                                text: resultRow.modelData.subtitle
+                                color: root.sub
+                                elide: Text.ElideRight
+                                font: root.hmFont(11, Theme.regularWeight)
+                            }
+                        }
+                        Rectangle {
+                            id: resultTabChip
+                            anchors.right: parent.right
+                            anchors.rightMargin: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: resultTabLabel.implicitWidth + 18
+                            height: 24
+                            radius: 12
+                            color: root.dark ? "#1effffff" : "#12000000"
+                            Label {
+                                id: resultTabLabel
+                                anchors.centerIn: parent
+                                text: root.tabNames[resultRow.modelData.tab] || ""
+                                color: root.sub
+                                font: root.hmFont(11, Theme.mediumWeight)
+                            }
+                        }
+                        MouseArea {
+                            id: resultHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onPressed: resultRow.forceActiveFocus()
+                            onClicked: root.jumpToSetting(resultRow.modelData)
+                        }
+                    }
+                }
             }
 
             // 嵌在 640 设置弹窗时用 600 固定基线避免切页高度跳动；嵌在宿主抽屉/设置页（baseHeight=0）时
-            // 高度跟随当前页自然高度，否则五个标签页全部开放后会按最长的「宿主联动」页留一大片空白。
+            // 高度跟随当前页自然高度，否则四个标签页全部开放后会按最长的「宿主联动」页留一大片空白。
             Item {
                 id: contentHost
+                visible: root.searchQuery.trim().length === 0
                 width: parent.width
                 height: root.embedded
                     ? (root.embeddedMinHeight > 0
@@ -1233,12 +1734,437 @@ Item {
                 y: 0
                 spacing: 12
                 Label {
+                    text: qsTr("整套主题预设")
+                    color: root.sub
+                    font: root.hmFont(12, Theme.mediumWeight)
+                }
+                CenterCard {
+                    host: root
+                    CenterChoiceRow {
+                        host: root
+                        settingKey: "designPreset"
+                        icon: "icon-glow"
+                        title: qsTr("一键套用预设")
+                        subtitle: qsTr("主题氛围与播放页视觉联动应用，之后仍可逐项微调")
+                        options: [
+                            { value: "huawei", label: qsTr("华为默认") },
+                            { value: "minimal", label: qsTr("通透极简") },
+                            { value: "saver", label: qsTr("省电低调") }
+                        ]
+                        value: root.designPreset
+                        emptyLabel: qsTr("自定义")
+                        onPick: function (next) { root.applyDesignPreset(next) }
+                    }
+                }
+                Item {
+                    width: parent.width
+                    height: 30
+                    Label {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("我的预设")
+                        color: root.sub
+                        font: root.hmFont(12, Theme.mediumWeight)
+                    }
+                    EchoSoftButton {
+                        id: presetListToggle
+                        visible: root.customPresets.length > 0
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: EchoControlSize.Small
+                        colors: Theme.floating
+                        text: (root.customPresets.length === 1 ? qsTr("已保存 1 个预设") : qsTr("已保存 %1 个预设").arg(root.customPresets.length)) + (root.presetListOpen ? qsTr("  ▴") : qsTr("  ▾"))
+                        Accessible.name: root.presetListOpen ? qsTr("收起已保存的预设") : qsTr("展开已保存的预设")
+                        onClicked: root.presetListOpen = !root.presetListOpen
+                    }
+                }
+                CenterCard {
+                    host: root
+                    id: customPresetCard
+                    settingKey: "customPresets"
+                    // 名称输入 + 保存当前组合
+                    Item {
+                        width: parent.width
+                        height: 36
+                        Rectangle {
+                            id: presetNameBox
+                            anchors.left: parent.left
+                            anchors.right: savePresetBtn.left
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 36
+                            radius: 6
+                            // 宿主原生输入框：静息 5% 墨色、聚焦 7% 墨色 + 华为红焦点描边。
+                            color: presetNameInput.activeFocus
+                                   ? (root.dark ? "#1affffff" : "#12000000")
+                                   : (root.dark ? "#0dffffff" : "#0d000000")
+                            border.width: presetNameInput.activeFocus ? 1.5 : 0
+                            border.color: root.accentRed
+                            Label {
+                                visible: root.presetName.length === 0
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.presetRenameId.length > 0 ? qsTr("输入新的预设名称，点右侧保存改名") : qsTr("给当前组合起个名字（可选）")
+                                color: root.sub
+                                elide: Text.ElideRight
+                                font: root.hmFont(12, Theme.regularWeight)
+                            }
+                            TextInput {
+                                id: presetNameInput
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                maximumLength: 24
+                                text: root.presetName
+                                color: root.fg
+                                selectionColor: root.accentRed
+                                selectedTextColor: "#ffffff"
+                                selectByMouse: true
+                                clip: true
+                                font: root.hmFont(13, Theme.mediumWeight)
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: qsTr("预设名称")
+                                onTextChanged: if (root.presetName !== text) root.presetName = text
+                                Keys.onReturnPressed: root.saveCurrentPreset()
+                                Keys.onEnterPressed: root.saveCurrentPreset()
+                                Keys.onEscapePressed: {
+                                    if (root.presetRenameId.length > 0) {
+                                        root.presetRenameId = ""
+                                        root.presetName = ""
+                                        root.presetMessage = ""
+                                    }
+                                }
+                            }
+                        }
+                        EchoButton {
+                            id: savePresetBtn
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            colors: Theme.floating
+                            text: root.presetBusy ? qsTr("保存中…") : (root.presetRenameId.length > 0 ? qsTr("保存改名") : qsTr("保存当前"))
+                            enabled: !root.presetBusy && !root.applyingPreset
+                            Accessible.name: root.presetRenameId.length > 0 ? qsTr("保存修改后的预设名称") : qsTr("保存当前设为预设")
+                            onClicked: root.saveCurrentPreset()
+                        }
+                    }
+                    Label {
+                        visible: root.presetMessage.length > 0
+                        width: parent.width
+                        text: root.presetMessage
+                        color: root.accentRed
+                        wrapMode: Text.Wrap
+                        font: root.hmFont(11, Theme.mediumWeight)
+                    }
+                    Label {
+                        visible: root.customPresets.length === 0
+                        width: parent.width
+                        text: qsTr("还没有自定义预设。调好当前主题、播放页与性能后，点右侧「保存当前」。")
+                        color: root.sub
+                        wrapMode: Text.Wrap
+                        font: root.hmFont(12, Theme.regularWeight)
+                    }
+                    Column {
+                        id: presetListBlock
+                        visible: root.presetListOpen && root.customPresets.length > 0
+                        width: parent.width
+                        spacing: 0
+                        Repeater {
+                            model: root.customPresets
+                        delegate: Rectangle {
+                            id: presetRow
+                            required property var modelData
+                            required property int index
+                            readonly property bool active: String(modelData.id || "") === root.activeCustomPreset
+                            readonly property bool confirmingDelete: String(modelData.id || "") === root.presetDeleteId
+                            readonly property bool confirmingOverwrite: String(modelData.id || "") === root.presetOverwriteId
+                            readonly property bool renaming: String(modelData.id || "") === root.presetRenameId
+                            property int menuIndex: 0
+                            function menuLabel(i) {
+                                if (i === 0)
+                                    return presetRow.renaming ? qsTr("取消改名") : qsTr("改名")
+                                if (i === 1)
+                                    return qsTr("复制一份")
+                                if (i === 2)
+                                    return presetRow.confirmingOverwrite ? qsTr("确认覆盖") : qsTr("覆盖当前设置")
+                                return presetRow.confirmingDelete ? qsTr("确认删除") : qsTr("删除预设")
+                            }
+                            function menuTextColor(i) {
+                                if (i === 3)
+                                    return root.accentRed
+                                if (i === 2 && presetRow.confirmingOverwrite)
+                                    return root.accentRed
+                                return root.fg
+                            }
+                            function openPresetMenu() {
+                                if (root.presetBusy || root.applyingPreset)
+                                    return
+                                presetRow.menuIndex = 0
+                                presetMenu.open()
+                            }
+                            function runMenuAction(i) {
+                                if (root.presetBusy)
+                                    return
+                                if (i === 0) {
+                                    presetMenu.close()
+                                    root.startRenamePreset(presetRow.modelData)
+                                    return
+                                }
+                                if (i === 1) {
+                                    presetMenu.close()
+                                    root.duplicateCustomPreset(presetRow.modelData)
+                                    return
+                                }
+                                if (i === 2) {
+                                    if (root.applyingPreset)
+                                        return
+                                    const wasConfirm = presetRow.confirmingOverwrite
+                                    root.overwriteCustomPreset(presetRow.modelData)
+                                    if (wasConfirm)
+                                        presetMenu.close()
+                                    return
+                                }
+                                const wasDelete = presetRow.confirmingDelete
+                                root.deleteCustomPreset(String(presetRow.modelData.id || ""))
+                                if (wasDelete)
+                                    presetMenu.close()
+                            }
+                            width: parent.width
+                            // 收成单行 46px：名称 + 状态 + 「应用 / ⋯」，其余操作收进临时菜单，不再长期占掉两块设置行的视线。
+                            height: 46
+                            color: "transparent"
+                            Rectangle {
+                                visible: presetRow.active
+                                anchors.left: parent.left
+                                anchors.leftMargin: 1
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 3
+                                height: 16
+                                radius: 1.5
+                                color: root.accentRed
+                                opacity: 0.9
+                            }
+                            Row {
+                                id: presetNameRow
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.right: presetActions.left
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Label {
+                                    width: Math.min(implicitWidth, presetNameRow.width - (currentBadge.visible ? currentBadge.width + presetNameRow.spacing : 0))
+                                    text: String(presetRow.modelData.name || "")
+                                    color: root.fg
+                                    elide: Text.ElideRight
+                                    font: root.hmFont(13, Theme.mediumWeight)
+                                }
+                                Rectangle {
+                                    id: currentBadge
+                                    visible: presetRow.active
+                                    width: 34
+                                    height: 18
+                                    radius: 9
+                                    color: Qt.rgba(root.accentRed.r, root.accentRed.g, root.accentRed.b, 0.10)
+                                    border.width: 1
+                                    border.color: Qt.rgba(root.accentRed.r, root.accentRed.g, root.accentRed.b, 0.42)
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: qsTr("当前")
+                                        color: root.accentRed
+                                        font: root.hmFont(9, Theme.mediumWeight)
+                                    }
+                                }
+                            }
+                            Row {
+                                id: presetActions
+                                anchors.right: parent.right
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                EchoSoftButton {
+                                    id: applyPresetBtn
+                                    visible: !presetRow.active
+                                    size: EchoControlSize.Compact
+                                    colors: Theme.floating
+                                    text: qsTr("应用")
+                                    enabled: !presetRow.active && !root.presetBusy && !root.applyingPreset
+                                    Accessible.name: qsTr("应用预设") + " " + String(presetRow.modelData.name || "")
+                                    onClicked: root.applyCustomPreset(presetRow.modelData)
+                                }
+                                EchoSoftButton {
+                                    id: presetMoreBtn
+                                    size: EchoControlSize.Compact
+                                    colors: Theme.floating
+                                    text: "⋯"
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    implicitWidth: 32
+                                    enabled: !root.presetBusy && !root.applyingPreset
+                                    Accessible.name: qsTr("预设更多操作") + " " + String(presetRow.modelData.name || "")
+                                    onClicked: {
+                                        if (presetMenu.opened)
+                                            presetMenu.close()
+                                        else
+                                            presetRow.openPresetMenu()
+                                    }
+                                    Keys.onPressed: function (event) {
+                                        if (!presetMenu.opened) {
+                                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                event.accepted = true
+                                                presetRow.openPresetMenu()
+                                            }
+                                            return
+                                        }
+                                        if (event.key === Qt.Key_Down) {
+                                            event.accepted = true
+                                            presetRow.menuIndex = (presetRow.menuIndex + 1) % 4
+                                        } else if (event.key === Qt.Key_Up) {
+                                            event.accepted = true
+                                            presetRow.menuIndex = (presetRow.menuIndex + 3) % 4
+                                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                            event.accepted = true
+                                            presetRow.runMenuAction(presetRow.menuIndex)
+                                        } else if (event.key === Qt.Key_Escape) {
+                                            event.accepted = true
+                                            presetMenu.close()
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: presetRow.index < root.customPresets.length - 1
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 12
+                                anchors.bottom: parent.bottom
+                                height: 1
+                                color: root.dark ? "#12ffffff" : "#0e000000"
+                            }
+                            Popup {
+                                id: presetMenu
+                                parent: presetRow
+                                x: presetRow.width - width
+                                y: presetRow.height + 4
+                                width: 176
+                                padding: 6
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                                background: Rectangle {
+                                    radius: 10
+                                    color: root.dark ? "#262629" : "#ffffff"
+                                    border.width: 1
+                                    border.color: root.dark ? "#2bffffff" : "#1a000000"
+                                }
+                                contentItem: Column {
+                                    width: presetMenu.availableWidth
+                                    spacing: 2
+                                    Repeater {
+                                        model: [0, 1, 2, 3]
+                                        delegate: Rectangle {
+                                            id: presetMenuOpt
+                                            required property int modelData
+                                            required property int index
+                                            readonly property bool current: presetRow.menuIndex === index
+                                            width: parent ? parent.width : 0
+                                            height: 34
+                                            radius: 7
+                                            color: presetMenuOpt.current
+                                                   ? (root.dark ? "#28ffffff" : "#12000000")
+                                                   : (presetMenuOptHover.containsMouse ? (root.dark ? "#12ffffff" : "#08000000") : "transparent")
+                                            Accessible.role: Accessible.Button
+                                            Accessible.name: presetRow.menuLabel(presetMenuOpt.modelData)
+                                            Accessible.onPressAction: presetRow.runMenuAction(presetMenuOpt.modelData)
+                                            Label {
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: 10
+                                                anchors.right: parent.right
+                                                anchors.rightMargin: 10
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: presetRow.menuLabel(presetMenuOpt.modelData)
+                                                color: presetRow.menuTextColor(presetMenuOpt.modelData)
+                                                elide: Text.ElideRight
+                                                font: root.hmFont(12, presetMenuOpt.modelData === 2 && presetRow.confirmingOverwrite || presetMenuOpt.modelData === 3 && presetRow.confirmingDelete ? Theme.semiboldWeight : Theme.regularWeight)
+                                            }
+                                            MouseArea {
+                                                id: presetMenuOptHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onEntered: presetRow.menuIndex = presetMenuOpt.index
+                                                onClicked: presetRow.runMenuAction(presetMenuOpt.modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                                onOpened: presetRow.menuIndex = 0
+                                onClosed: {
+                                    const pid = String(presetRow.modelData.id || "")
+                                    if (root.presetDeleteId === pid)
+                                        root.presetDeleteId = ""
+                                    if (root.presetOverwriteId === pid)
+                                        root.presetOverwriteId = ""
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+                Label {
+                    visible: !root.hostStandardTheme
+                    text: qsTr("外观模式与遮罩 · 随主题保存")
+                    color: root.sub
+                    font: root.hmFont(12, Theme.mediumWeight)
+                }
+                CenterCard {
+                    host: root
+                    visible: !root.hostStandardTheme
+                    CenterChoiceRow {
+                        host: root
+                        settingKey: "colorMode"
+                        icon: "icon-sun"
+                        title: qsTr("深浅色模式")
+                        subtitle: qsTr("默认使用主题深色，也可跟随软件设置或强制浅 / 深色")
+                        options: [
+                            { value: "default", label: qsTr("主题默认") },
+                            { value: "inherit", label: qsTr("跟随设置") },
+                            { value: "system", label: qsTr("跟随系统") },
+                            { value: "light", label: qsTr("浅色") },
+                            { value: "dark", label: qsTr("深色") }
+                        ]
+                        value: String(root.tv("colorMode", "default"))
+                        onPick: function (next) { root.patch("theme", { colorMode: next }) }
+                    }
+                    HmSlider {
+                        objectName: "setting-backgroundShade"
+                        highlighted: root.highlightKey === "backgroundShade"
+                        icon: "icon-opacity"
+                        title: qsTr("背景遮罩")
+                        value: Math.round(Number(root.tv("backgroundShade", 0)))
+                        from: 0
+                        to: 85
+                        step: 1
+                        titleColor: root.fg
+                        valueColor: root.sub
+                        dark: root.dark
+                        width: parent.width
+                        onCommit: function (v) { root.patch("theme", { backgroundShade: Math.round(v) }) }
+                    }
+                }
+                Label {
                     text: qsTr("主题页 · 光感与品牌")
                     color: root.sub
                     font: root.hmFont(12, Theme.mediumWeight)
                 }
                 CenterCard {
+                    host: root
                     HmSlider {
+                        objectName: "setting-redGlow"
+                        highlighted: root.highlightKey === "redGlow"
                         icon: "icon-glow"
                         title: qsTr("华为红余光")
                         value: root.tv("redGlow", 45)
@@ -1249,12 +2175,24 @@ Item {
                         onCommit: function (v) { root.patch("theme", { redGlow: Math.round(v) }) }
                     }
                     CenterSwitch {
+                        host: root
+                        settingKey: "brand"
                         icon: "icon-badge"
                         title: qsTr("品牌水印")
                         subtitle: qsTr("显示侧栏品牌图标与字标")
                         checked: root.tv("brand", true) === true
                         onToggle: function (v) { root.patch("theme", { brand: v }) }
                     }
+                }
+                CenterResetButton {
+                    hostPanel: root.hostPanel
+                    dark: root.dark
+                    subColor: root.sub
+                    accentColor: root.accentRed
+                    motionFast: motion.fast
+                    fontFn: root.hmFont
+                    label: qsTr("恢复本页默认")
+                    onReset: root.resetThemePage()
                 }
             }
 
@@ -1271,7 +2209,10 @@ Item {
                     font: root.hmFont(12, Theme.mediumWeight)
                 }
                 CenterCard {
+                    host: root
                     CenterSwitch {
+                        host: root
+                        settingKey: "matteTint"
                         icon: "icon-cover"
                         title: qsTr("专辑哑光变色")
                         subtitle: qsTr("跟随当前专辑主色的低饱和哑光底色")
@@ -1279,11 +2220,31 @@ Item {
                         onToggle: function (v) { root.patch("skin", { matteTint: v }) }
                     }
                     CenterSwitch {
+                        host: root
+                        settingKey: "coverAccentOn"
+                        icon: "icon-cover"
+                        title: qsTr("封面副色点缀")
+                        subtitle: qsTr("用封面副色点缀进度条光晕与收藏心，页面主色仍是华为红")
+                        checked: root.sv("coverAccentOn", false) === true
+                        onToggle: function (v) { root.patch("skin", { coverAccentOn: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "coverTilt"
                         icon: "icon-tilt"
                         title: qsTr("封面倾斜与按压反馈")
                         subtitle: qsTr("仅改变封面的轻微倾斜与按压手感，不叠加背景特效")
                         checked: root.sv("coverTilt", true) === true
                         onToggle: function (v) { root.patch("skin", { coverTilt: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "wheel"
+                        icon: "icon-mouse"
+                        title: qsTr("滚轮手势")
+                        subtitle: qsTr("封面区上下切歌，进度条快退 / 快进 5 秒")
+                        checked: root.sv("wheel", true) !== false
+                        onToggle: function (v) { root.patch("skin", { wheel: v }) }
                     }
                 }
                 Label {
@@ -1292,9 +2253,12 @@ Item {
                     font: root.hmFont(12, Theme.mediumWeight)
                 }
                 CenterCard {
+                    host: root
                     HmSlider {
                         id: lyricPositionSlider
-                        icon: "icon-locate"
+                        objectName: "setting-lyricPosition"
+                        highlighted: root.highlightKey === "lyricPosition"
+                        icon: "icon-locate-red"
                         title: qsTr("歌词位置")
                         value: root.hostLyricAlign * 100
                         from: 0
@@ -1309,6 +2273,8 @@ Item {
                         onCommit: function (v) { root.patchHost("lyrics", { alignPosition: Math.round(v) / 100 }) }
                     }
                     CenterSwitch {
+                        host: root
+                        settingKey: "hidePassed"
                         icon: "icon-eye"
                         title: qsTr("隐藏已播放")
                         subtitle: qsTr("只显示当前与后续歌词")
@@ -1317,6 +2283,8 @@ Item {
                         onToggle: function (v) { root.patchHost("lyrics", { hidePassedLines: v }) }
                     }
                     CenterColorRow {
+                        host: root
+                        settingKey: "lyricSecondaryColor"
                         icon: "icon-translate"
                         title: qsTr("副行颜色")
                         subtitle: qsTr("译文、音译等副行；默认沿用全局设置")
@@ -1325,6 +2293,8 @@ Item {
                         onPick: lyricSecondaryPicker.open()
                     }
                     CenterColorRow {
+                        host: root
+                        settingKey: "lyricPlayedColor"
                         icon: "icon-text-size"
                         title: qsTr("已播字色")
                         subtitle: qsTr("歌曲已播放部分与逐字高亮")
@@ -1333,6 +2303,8 @@ Item {
                         onPick: lyricPlayedPicker.open()
                     }
                     CenterColorRow {
+                        host: root
+                        settingKey: "lyricUnplayedColor"
                         icon: "icon-text-size"
                         title: qsTr("未播字色")
                         subtitle: qsTr("未播放歌词的颜色")
@@ -1347,7 +2319,28 @@ Item {
                     font: root.hmFont(12, Theme.mediumWeight)
                 }
                 CenterCard {
+                    host: root
+                    CenterChoiceRow {
+                        host: root
+                        settingKey: "lyricPreset"
+                        icon: "icon-text-size"
+                        title: qsTr("排版预设")
+                        subtitle: qsTr("一键调整字号、行距、字重与字距，下面仍可继续微调")
+                        options: [
+                            { value: "standard", label: qsTr("标准") },
+                            { value: "soft", label: qsTr("柔和") },
+                            { value: "compact", label: qsTr("紧凑") }
+                        ]
+                        value: root.lyricPreset
+                        emptyLabel: qsTr("自定义")
+                        onPick: function (next) { root.applyLyricPreset(next) }
+                    }
+                }
+                CenterCard {
+                    host: root
                     HmSlider {
+                        objectName: "setting-lyricScale"
+                        highlighted: root.highlightKey === "lyricScale"
                         icon: "icon-text-size"
                         title: qsTr("歌词字号")
                         value: root.sv("lyricScale", 120)
@@ -1361,6 +2354,8 @@ Item {
                         onCommit: function (v) { root.patch("skin", { lyricScale: Math.round(v) }) }
                     }
                     HmSlider {
+                        objectName: "setting-lyricGap"
+                        highlighted: root.highlightKey === "lyricGap"
                         icon: "icon-line-gap"
                         title: qsTr("歌词行距")
                         value: root.sv("lyricGap", 130)
@@ -1374,6 +2369,8 @@ Item {
                         onCommit: function (v) { root.patch("skin", { lyricGap: Math.round(v) }) }
                     }
                     CenterChoiceRow {
+                        host: root
+                        settingKey: "lyricWeight"
                         icon: "icon-text-size"
                         title: qsTr("歌词字重")
                         options: [
@@ -1386,6 +2383,8 @@ Item {
                         onPick: function (next) { root.patch("skin", { lyricWeight: Number(next) }) }
                     }
                     CenterChoiceRow {
+                        host: root
+                        settingKey: "lyricLetterSpacing"
                         icon: "icon-line-gap"
                         title: qsTr("歌词字距")
                         options: [
@@ -1398,12 +2397,24 @@ Item {
                         onPick: function (next) { root.patch("skin", { lyricLetterSpacing: Number(next) }) }
                     }
                     CenterChoiceRow {
+                        host: root
+                        settingKey: "uiFontFamily"
                         icon: "icon-text-size"
                         title: qsTr("播放页 / 歌词字族")
                         options: root.uiFontChoices
                         value: String(root.sv("uiFontFamily", ""))
                         onPick: function (next) { root.patch("skin", { uiFontFamily: String(next) }) }
                     }
+                }
+                CenterResetButton {
+                    hostPanel: root.hostPanel
+                    dark: root.dark
+                    subColor: root.sub
+                    accentColor: root.accentRed
+                    motionFast: motion.fast
+                    fontFn: root.hmFont
+                    label: qsTr("恢复本页默认")
+                    onReset: root.resetPlayerPage()
                 }
             }
 
@@ -1420,7 +2431,10 @@ Item {
                     font: root.hmFont(12, Theme.mediumWeight)
                 }
                 CenterCard {
+                    host: root
                     CenterChoiceRow {
+                        host: root
+                        settingKey: "performanceMode"
                         icon: "icon-gauge"
                         title: qsTr("性能档位")
                         subtitle: qsTr("决定动态封面、歌词动效与时钟刷新频率")
@@ -1434,93 +2448,30 @@ Item {
                     }
                 }
                 CenterCard {
+                    host: root
                     spacing: 7
                     Label { text: qsTr("档位说明"); color: root.fg; font: root.hmFont(13, Theme.semiboldWeight) }
                     Label { text: qsTr("自动：窗口失焦或最小化时自动降载，回到前台立即恢复实时动画"); color: root.fg; font: root.hmFont(12, Theme.mediumWeight) }
-                    Label { text: qsTr("流畅优先：停掉封面浮起与背景循环，保留指针视差"); color: root.sub; font: root.hmFont(12, Theme.regularWeight) }
+                    Label { text: qsTr("流畅优先：关闭封面 3D 倾斜与指针视差，保留动态封面与基本过渡"); color: root.sub; font: root.hmFont(12, Theme.regularWeight) }
                     Label { text: qsTr("省电：关闭动态封面与重动效，降低时钟刷新频率"); color: root.sub; font: root.hmFont(12, Theme.regularWeight) }
                     Label { text: qsTr("系统「减少动效」开启时，无论哪一档都会停掉动态帧动画"); color: style.textFaint; font: root.hmFont(11, Theme.regularWeight) }
                 }
-            }
-
-            // ── 3 快捷键 ──
-            Column {
-                id: col4
-                visible: root.tab === 3
-                width: contentHost.width
-                y: 0
-                spacing: 12
-                Label {
-                    text: qsTr("键盘操作与按键速查")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    CenterSwitch {
-                        icon: "icon-keyboard"
-                        title: qsTr("播放页键盘快捷键")
-                        subtitle: qsTr("关闭后 Space / ←→ / ↑↓ / ? 都不再响应，Esc 仍可退出播放页")
-                        checked: root.sv("keyboard", true) !== false
-                        onToggle: function (v) { root.patch("skin", { keyboard: v }) }
-                    }
-                    CenterSwitch {
-                        icon: "icon-mouse"
-                        title: qsTr("滚轮手势")
-                        subtitle: qsTr("封面区上下切歌，进度条上快退 / 快进 5 秒")
-                        checked: root.sv("wheel", true) !== false
-                        onToggle: function (v) { root.patch("skin", { wheel: v }) }
-                    }
-                }
-                CenterCard {
-                    spacing: 10
-                    Label { text: qsTr("播放页按键（按 ? 或 F1 可在播放页内随时唤出速查）"); color: root.fg; font: root.hmFont(13, Theme.semiboldWeight) }
-                    Repeater {
-                        model: [
-                            { keys: "Space", label: qsTr("播放 / 暂停") },
-                            { keys: "← / →", label: qsTr("快退 / 快进 5 秒；队列面板打开时切换预览队列") },
-                            { keys: "↑ / ↓", label: qsTr("音量 +5 / -5") },
-                            { keys: "?", label: qsTr("快捷键速查（F1 同样可用）") },
-                            { keys: "Esc", label: qsTr("依次退出速查 → 聚焦 → 面板 / 播放页") }
-                        ]
-                        delegate: Item {
-                            id: scRow
-                            required property var modelData
-                            width: parent ? parent.width : 0
-                            height: 26
-                            Rectangle {
-                                id: scKey
-                                anchors.left: parent.left
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 84
-                                height: 22
-                                radius: 7
-                                color: root.dark ? "#1cffffff" : "#12000000"
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: scRow.modelData.keys
-                                    color: root.fg
-                                    font: root.hmFont(11, Theme.semiboldWeight)
-                                }
-                            }
-                            Label {
-                                anchors.left: scKey.right
-                                anchors.leftMargin: 14
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: scRow.modelData.label
-                                color: root.sub
-                                elide: Text.ElideRight
-                                font: root.hmFont(12, Theme.regularWeight)
-                            }
-                        }
-                    }
+                CenterResetButton {
+                    hostPanel: root.hostPanel
+                    dark: root.dark
+                    subColor: root.sub
+                    accentColor: root.accentRed
+                    motionFast: motion.fast
+                    fontFn: root.hmFont
+                    label: qsTr("恢复本页默认")
+                    onReset: root.resetPerformancePage()
                 }
             }
 
-            // ── 4 宿主联动（1.2.3 生态融合） ──
+            // ── 3 宿主联动（1.2.3 生态融合） ──
             Column {
                 id: col5
-                visible: root.tab === 4
+                visible: root.tab === 3
                 width: contentHost.width
                 y: 0
                 spacing: 12
@@ -1541,238 +2492,235 @@ Item {
                     font: root.hmFont(11, Theme.mediumWeight)
                 }
 
-                // 两列成对卡片：宽弹窗（≥540）左/右等宽，播放页 360 抽屉里自动改为单列，避免卡片被挤到放不下文字。
-                Grid {
-                    id: linkGridA
-                    readonly property int cols: root.width < 540 ? 1 : 2
-                    readonly property real colW: (width - (cols - 1) * 12) / cols
-                    width: parent.width
-                    columns: cols
-                    spacing: 12
-
+                // 1.2.4 模块升级 · 宿主联动状态中心：集中显示三项联动当前状态，并提供恢复默认联动。
+                CenterCard {
+                    host: root
+                    settingKey: "linkReset"
                     Column {
-                        width: linkGridA.colW
-                        spacing: 12
-
-                        CenterCard {
-                            CenterSwitch {
-                                icon: "icon-volume"
-                                title: qsTr("音量渐变")
-                                enabled: root.hostAvailable("playback", "volumeFade")
-                                checked: root.hostVal("playback", "volumeFade", false) === true
-                                onToggle: function (v) { root.patchHost("playback", { volumeFade: v }) }
+                        width: parent.width
+                        spacing: 8
+                        Item {
+                            width: parent.width
+                            height: 32
+                            Label {
+                                anchors.left: parent.left
+                                anchors.right: linkResetBtn.left
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("联动状态")
+                                color: root.fg
+                                font: root.hmFont(13, Theme.mediumWeight)
                             }
-                            HmSlider {
-                                icon: "icon-wave"
-                                title: qsTr("渐变时长")
-                                enabled: root.hostAvailable("playback", "volumeFadeMs") && root.hostVal("playback", "volumeFade", false) === true
-                                value: Number(root.hostVal("playback", "volumeFadeMs", 150))
-                                from: 0
-                                to: 1000
-                                step: 50
-                                suffix: " ms"
-                                titleColor: root.fg
-                                valueColor: root.sub
-                                dark: root.dark
-                                width: parent.width
-                                onCommit: function (v) { root.patchHost("playback", { volumeFadeMs: Math.round(v) }) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-pulse"
-                                title: qsTr("全局动效")
-                                enabled: root.hostAvailable("shell", "motionEnabled")
-                                checked: root.hostVal("shell", "motionEnabled", true) === true
-                                onToggle: function (v) { root.patchHost("shell", { motionEnabled: v }) }
-                            }
-                        }
-                    }
-
-                    Column {
-                        width: linkGridA.colW
-                        spacing: 12
-
-                        CenterCard {
-                            CenterSwitch {
-                                icon: "icon-cover"
-                                title: qsTr("歌词动态封面")
-                                subtitle: qsTr("播放时显示封面动效")
-                                enabled: root.hostAvailable("lyrics", "dynamicAlbumCover")
-                                checked: root.hostVal("lyrics", "dynamicAlbumCover", false) === true
-                                onToggle: function (v) { root.patchHost("lyrics", { dynamicAlbumCover: v }) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-sparkle"
-                                title: qsTr("歌词缩放动效")
-                                subtitle: qsTr("当前歌词行轻微放大强调")
-                                enabled: root.hostAvailable("lyrics", "enableScale")
-                                checked: root.hostVal("lyrics", "enableScale", false) === true
-                                onToggle: function (v) { root.patchHost("lyrics", { enableScale: v }) }
-                            }
-                        }
-                    }
-                }
-
-                Grid {
-                    id: linkGridB
-                    readonly property int cols: root.width < 540 ? 1 : 2
-                    readonly property real colW: (width - (cols - 1) * 12) / cols
-                    width: parent.width
-                    columns: cols
-                    spacing: 12
-
-                    Column {
-                        width: linkGridB.colW
-                        spacing: 12
-
-                        CenterCard {
-                            CenterSwitch {
-                                icon: "icon-card"
-                                title: qsTr("宿主窗口毛玻璃")
-                                subtitle: qsTr("主窗口背景模糊透出桌面")
-                                enabled: root.hostAvailable("appearance", "windowFrosted")
-                                checked: root.hostVal("appearance", "windowFrosted", false) === true
-                                onToggle: function (v) { root.patchHost("appearance", { windowFrosted: v }) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-droplet"
-                                title: qsTr("宿主浮层毛玻璃")
-                                subtitle: qsTr("弹层与菜单背景模糊")
-                                enabled: root.hostAvailable("appearance", "floatingFrosted")
-                                checked: root.hostVal("appearance", "floatingFrosted", false) === true
-                                onToggle: function (v) { root.patchHost("appearance", { floatingFrosted: v }) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-pin"
-                                title: qsTr("迷你歌词置顶")
-                                subtitle: qsTr("迷你歌词窗口保持在最前")
-                                enabled: root.hostAvailable("mini", "alwaysOnTop")
-                                checked: root.hostVal("mini", "alwaysOnTop", false) === true
-                                onToggle: function (v) { root.patchHost("mini", { alwaysOnTop: v }) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-locate"
-                                title: qsTr("桌面歌词置顶")
-                                subtitle: qsTr("桌面歌词窗口始终保持在最前")
-                                enabled: root.hostAvailable("desktop", "alwaysOnTop")
-                                checked: root.hostVal("desktop", "alwaysOnTop", false) === true
-                                onToggle: function (v) { root.patchHost("desktop", { alwaysOnTop: v }) }
-                            }
-                        }
-                    }
-
-                    Column {
-                        width: linkGridB.colW
-                        spacing: 12
-
-                        CenterCard {
-                            CenterSwitch {
-                                icon: "icon-glow"
-                                title: qsTr("缺封面兜底·华为红")
-                                subtitle: root.linkSubtitle("coverFallback", qsTr("缺封面时显示华为红图标"))
-                                enabled: root.linkUsable("coverFallback") && !root.linkBusy
-                                checked: root.linkPrefs.coverFallback === true
-                                onToggle: function (v) { root.patchLink("coverFallback", v) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-badge"
-                                title: qsTr("华为红应用图标")
-                                subtitle: root.linkSubtitle("appIcon", qsTr("替换窗口与托盘图标"))
-                                enabled: root.linkUsable("appIcon") && !root.linkBusy
-                                checked: root.linkPrefs.appIcon === true
-                                onToggle: function (v) { root.patchLink("appIcon", v) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-droplet"
-                                title: qsTr("宿主浮层材质联动")
-                                subtitle: root.linkSubtitle("hostGlassLink", qsTr("主题生效时微调浮层材质"))
-                                enabled: root.linkUsable("hostGlassLink") && !root.linkBusy
-                                checked: root.linkPrefs.hostGlassLink === true
-                                onToggle: function (v) { root.patchLink("hostGlassLink", v) }
-                            }
-                            CenterSwitch {
-                                icon: "icon-gauge"
-                                title: qsTr("听歌足迹")
-                                subtitle: qsTr("关闭后隐藏侧栏入口并停止记录播放统计")
+                            EchoSoftButton {
+                                id: linkResetBtn
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: EchoControlSize.Compact
+                                colors: Theme.floating
+                                text: root.linkBusy ? qsTr("处理中…") : qsTr("恢复默认联动")
                                 enabled: !root.linkBusy
-                                checked: root.linkPrefs.footprints === true
-                                onToggle: function (v) { root.patchLink("footprints", v) }
+                                Accessible.name: qsTr("恢复默认联动")
+                                onClicked: root.resetLinkDefaults()
                             }
-                            }
+                        }
+                        Label {
+                            width: parent.width
+                            text: root.linkStatusSummary()
+                            color: root.sub
+                            wrapMode: Text.Wrap
+                            font: root.hmFont(11, Theme.regularWeight)
+                        }
+                        Label {
+                            width: parent.width
+                            visible: root.linkState && root.linkState.message !== ""
+                            text: root.linkState && root.linkState.message ? root.linkState.message : ""
+                            color: root.accentRed
+                            wrapMode: Text.Wrap
+                            font: root.hmFont(11, Theme.regularWeight)
+                        }
                     }
                 }
 
-                Rectangle {
-                    width: parent.width
-                    height: 70
-                    radius: root.flatSurface ? 0 : 20
-                    color: root.flatSurface
-                           ? (hostOpenHover.containsMouse ? (root.dark ? "#14ffffff" : "#0df04438") : "transparent")
-                           : (root.dark ? "#12ffffff" : "#ffffff")
-                    border.width: root.flatSurface ? 0 : 1
-                    border.color: hostOpenHover.containsMouse
-                                  ? root.accentRed
-                                  : (root.dark ? "#1cffffff" : "#1a000000")
-                    Behavior on border.color { ColorAnimation { duration: motion.fast } }
-                    CenterIcon {
-                        id: hostOpenIcon
-                        name: "icon-grid"
-                        x: 20
-                        y: 25
+                Label {
+                    text: qsTr("播放与歌词")
+                    color: root.sub
+                    font: root.hmFont(12, Theme.semiboldWeight)
+                }
+                CenterCard {
+                    host: root
+                    CenterSwitch {
+                        host: root
+                        settingKey: "volumeFade"
+                        icon: "icon-volume-red"
+                        title: qsTr("音量渐变")
+                        enabled: root.hostAvailable("playback", "volumeFade")
+                        checked: root.hostVal("playback", "volumeFade", false) === true
+                        onToggle: function (v) { root.patchHost("playback", { volumeFade: v }) }
                     }
+                    HmSlider {
+                        objectName: "setting-volumeFadeMs"
+                        highlighted: root.highlightKey === "volumeFadeMs"
+                        icon: "icon-wave"
+                        title: qsTr("渐变时长")
+                        enabled: root.hostAvailable("playback", "volumeFadeMs") && root.hostVal("playback", "volumeFade", false) === true
+                        value: Number(root.hostVal("playback", "volumeFadeMs", 150))
+                        from: 0
+                        to: 1000
+                        step: 50
+                        suffix: " ms"
+                        titleColor: root.fg
+                        valueColor: root.sub
+                        dark: root.dark
+                        width: parent.width
+                        onCommit: function (v) { root.patchHost("playback", { volumeFadeMs: Math.round(v) }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "motionEnabled"
+                        icon: "icon-pulse"
+                        title: qsTr("全局动效")
+                        enabled: root.hostAvailable("shell", "motionEnabled")
+                        checked: root.hostVal("shell", "motionEnabled", true) === true
+                        onToggle: function (v) { root.patchHost("shell", { motionEnabled: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "dynamicAlbumCover"
+                        icon: "icon-cover"
+                        title: qsTr("歌词动态封面")
+                        subtitle: qsTr("播放时显示封面动效")
+                        enabled: root.hostAvailable("lyrics", "dynamicAlbumCover")
+                        checked: root.hostVal("lyrics", "dynamicAlbumCover", false) === true
+                        onToggle: function (v) { root.patchHost("lyrics", { dynamicAlbumCover: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "enableScale"
+                        icon: "icon-sparkle"
+                        title: qsTr("歌词缩放动效")
+                        subtitle: qsTr("当前歌词行轻微放大强调")
+                        enabled: root.hostAvailable("lyrics", "enableScale")
+                        checked: root.hostVal("lyrics", "enableScale", false) === true
+                        onToggle: function (v) { root.patchHost("lyrics", { enableScale: v }) }
+                    }
+                }
+                Label {
+                    text: qsTr("窗口与悬浮")
+                    color: root.sub
+                    font: root.hmFont(12, Theme.semiboldWeight)
+                }
+                CenterCard {
+                    host: root
+                    CenterSwitch {
+                        host: root
+                        settingKey: "windowFrosted"
+                        icon: "icon-card"
+                        title: qsTr("窗口毛玻璃")
+                        subtitle: qsTr("主窗口背景模糊透出桌面（随主题保存，不再改动宿主全局设置）")
+                        checked: root.tv("windowFrosted", false) === true
+                        onToggle: function (v) { root.patch("theme", { windowFrosted: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "floatingFrosted"
+                        icon: "icon-droplet"
+                        title: qsTr("弹出层毛玻璃")
+                        subtitle: qsTr("弹层与菜单背景模糊（随主题保存，「宿主浮层材质联动」依赖它）")
+                        checked: root.tv("floatingFrosted", false) === true
+                        onToggle: function (v) { root.patch("theme", { floatingFrosted: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "miniAlwaysOnTop"
+                        icon: "icon-pin"
+                        title: qsTr("迷你歌词置顶")
+                        subtitle: qsTr("迷你歌词窗口保持在最前")
+                        enabled: root.hostAvailable("mini", "alwaysOnTop")
+                        checked: root.hostVal("mini", "alwaysOnTop", false) === true
+                        onToggle: function (v) { root.patchHost("mini", { alwaysOnTop: v }) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "desktopAlwaysOnTop"
+                        icon: "icon-locate-red"
+                        title: qsTr("桌面歌词置顶")
+                        subtitle: qsTr("桌面歌词窗口保持在最前")
+                        enabled: root.hostAvailable("desktop", "alwaysOnTop")
+                        checked: root.hostVal("desktop", "alwaysOnTop", false) === true
+                        onToggle: function (v) { root.patchHost("desktop", { alwaysOnTop: v }) }
+                    }
+                }
+                Label {
+                    text: qsTr("华为外观联动")
+                    color: root.sub
+                    font: root.hmFont(12, Theme.semiboldWeight)
+                }
+                CenterCard {
+                    host: root
+                    CenterSwitch {
+                        host: root
+                        settingKey: "coverFallback"
+                        icon: "icon-glow"
+                        title: qsTr("缺封面兜底·华为红")
+                        subtitle: root.linkSubtitle("coverFallback", qsTr("缺封面时显示华为红图标"))
+                        enabled: root.linkUsable("coverFallback") && !root.linkBusy
+                        checked: root.linkPrefs.coverFallback === true
+                        onToggle: function (v) { root.patchLink("coverFallback", v) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "appIcon"
+                        icon: "icon-badge"
+                        title: qsTr("自定义应用图标")
+                        subtitle: root.linkSubtitle("appIcon", qsTr("替换窗口与托盘图标"))
+                        enabled: root.linkUsable("appIcon") && !root.linkBusy
+                        checked: root.linkPrefs.appIcon === true
+                        onToggle: function (v) { root.patchLink("appIcon", v) }
+                    }
+                    CenterSwitch {
+                        host: root
+                        settingKey: "hostGlassLink"
+                        icon: "icon-droplet"
+                        title: qsTr("宿主浮层材质联动")
+                        subtitle: root.linkSubtitle("hostGlassLink", qsTr("微调浮层玻璃参数，需先开启「弹出层毛玻璃」"))
+                        enabled: root.linkUsable("hostGlassLink") && !root.linkBusy
+                        checked: root.linkPrefs.hostGlassLink === true
+                        onToggle: function (v) { root.patchLink("hostGlassLink", v) }
+                    }
+                }
+
+                Item {
+                    width: parent.width
+                    height: 64
                     Label {
-                        anchors.left: hostOpenIcon.right
-                        anchors.leftMargin: 12
+                        anchors.left: parent.left
                         anchors.right: hostOpenBtn.left
                         anchors.rightMargin: 16
                         anchors.top: parent.top
-                        anchors.topMargin: 12
+                        anchors.topMargin: 9
                         text: qsTr("更多宿主设置")
                         color: root.fg
                         elide: Text.ElideRight
-                        font: root.hmFont(14, Theme.mediumWeight)
+                        font: root.hmFont(15, Theme.semiboldWeight)
                     }
                     Label {
-                        anchors.left: hostOpenIcon.right
-                        anchors.leftMargin: 12
+                        anchors.left: parent.left
                         anchors.right: hostOpenBtn.left
                         anchors.rightMargin: 16
                         anchors.top: parent.top
-                        anchors.topMargin: 35
+                        anchors.topMargin: 34
                         text: qsTr("音质、歌词外观、透明磨砂、Mini 布局等")
                         color: root.sub
                         elide: Text.ElideRight
                         font: root.hmFont(11, Theme.regularWeight)
                     }
-                    Rectangle {
+                    EchoSoftButton {
                         id: hostOpenBtn
                         anchors.right: parent.right
-                        anchors.rightMargin: 16
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 96
-                        height: 32
-                        radius: 16
-                        color: hostOpenHover.pressed ? "#d63329" : (hostOpenHover.containsMouse ? "#f65b50" : root.accentRed)
-                        Behavior on color { ColorAnimation { duration: motion.fast } }
-                        Label {
-                            anchors.centerIn: parent
-                            text: qsTr("打开设置")
-                            color: "#ffffff"
-                            font: root.hmFont(12, Theme.semiboldWeight)
-                        }
-                    }
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 1
-                        visible: root.flatSurface
-                        color: root.dark ? "#1effffff" : "#14000000"
-                    }
-                    MouseArea {
-                        id: hostOpenHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                        colors: Theme.floating
+                        text: qsTr("打开设置")
+                        Accessible.name: qsTr("打开宿主设置")
                         onClicked: root.openHostSettings()
                     }
                 }

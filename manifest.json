@@ -3,19 +3,20 @@
   "schemaVersion": 1,
   "id": "huawei-music-theme",
   "name": "华为音乐",
-  "version": "1.2.3",
-  "description": "华为红玻璃质感主题与平板双栏播放页：空间光感专辑墙、封面 3D 倾斜与聚焦、液态玻璃背景、对齐宿主的音量与队列面板、自绘歌词与分享卡、频谱音浪与键盘快捷键。",
+  "version": "1.2.4",
+  "description": "华为红主题与平板双栏播放页：歌词、音量。",
   "author": "mingliangsky",
   "license": "MIT",
-  "icon": "icon.png",
+  "icon": "assets/app-icon.png",
   "kind": "qml-js",
   "entry": "entry.mjs",
   "requires": {
-    "hostVersion": ">=0.1.15",
+    "hostVersion": ">=0.1.17",
     "sdkVersion": ">=1.0.0 <2.0.0",
     "features": [
       "lifecycle",
       "appearance.themes",
+      "appearance.themeControls",
       "appearance.read",
       "appearance.fonts",
       "appearance.snapshot",
@@ -35,13 +36,10 @@
       "playback.climax",
       "playback.queues",
       "ui.toast",
-      "audio.spectrum",
-      "audio.spectrum.frames",
       "ui.dialogs",
       "ui.dialogs.height",
       "ui.shortcuts",
       "ui.navigation",
-      "clipboard.write",
       "commands",
       "ui.pages",
       "ui.sidebar",
@@ -51,30 +49,19 @@
       "ui.cover",
       "appearance.overrides",
       "app.icons",
-      "files.dialogs",
-      "files.references",
-      "files.io",
-      "tasks",
-      "tasks.full",
-      "plugins.catalog",
-      "plugins.commands",
       "playback.clock",
-      "storage",
-      "storage.sqlite"
+      "storage"
     ]
   },
   "capabilities": [
     "theme",
     "lyricsPage",
-    "audioSpectrum",
     "navigation",
     "hostSettings",
     "lyricEffects",
     "cover",
     "appearance",
-    "appIcons",
-    "localFiles",
-    "sqlite"
+    "appIcons"
   ],
   "contexts": [
     "main"
@@ -83,11 +70,12 @@
     "华为音乐",
     "主题",
     "播放页",
-    "透明玻璃",
+    "歌词",
     "HarmonyOS"
   ],
+  "changelog": "适配宿主 0.1.17：主题接入标准设置项与背景遮罩；浅色专用色板；遮罩改为压底不压光；整套预设与标准项成对；我的预设支持改名、复制、覆盖二次确认与删除；实验版加入边缘高光质感层与按压回弹。；查缺补漏：修复浅色模式三处白色图标不可见、设置项与联动页说明截断、播放模式图标对调；模块升级：设置搜索支持 ↑↓ 选择与 Ctrl+F 聚焦，预设应用/恢复默认后 10 秒内可撤销，宿主联动新增状态中心与一键恢复默认；修复浮层材质联动实际生效却显示待生效的状态键名错位；性能收口：省电/减少动效下色雾直接落位、失活页面不重采封面取色，全部悬停过渡受动效开关门控；无障碍：播放页按钮、播控与进度条、搜索/撤销/预设按钮支持 Tab 聚焦、键盘激活与读屏动作；实验版封面镜面高光与描边跟随封面副色点缀。；模块升级第四批：外观中心四个内联组件与队列悬浮提示拆为独立 QML 文件、清理未用 CenterChips；实验版封面底部补双缘镜面回光并随封面副色着色。；外观修正：我的预设输入框与预设行改为不透明底色，毛玻璃下不再透出底层彩色卡片；当前预设改用淡底+左红条+名称旁当前小标，去掉整行红底并少占一个按钮位。；主题归类调整：主题定义 type 由 dynamic 改为 default，宿主归入静态分组，在主题中心从动态分组移到静态分组。；设置界面统一宿主原生风格：华为外观中心、主题设置页与播放页皮肤设置共用透明分组、纯文字标题、填充下拉框、细轨道滑块与中性按钮，页签改为底部红线选中，宿主联动页改为单列分组。；预设区瘦身：已保存预设默认折叠为标题行右侧「已保存 N 个预设 ▾」轻量按钮，展开后为 46px 单行，只留名称/当前标记与「应用 / ⋯」，改名、复制、覆盖、删除收进更多菜单，腾回两块设置行视线；插件管理设置弹窗内容区补实底色，不再透出底层插件卡片。；下拉框修正：一键套用预设/排版预设处于自定义组合时显示「自定义」不再空白，下拉浮层不再误勾第一项；去掉点击后残留的红色聚焦框。；原生按钮统一：设置页保存当前改为原生强调淡底按钮，已保存预设、撤销、应用、恢复默认、打开设置等全部改用宿主原生软按钮；输入框与下拉框对齐宿主原生填充风格，下拉浮层改实色圆角底不再透出下层残影。；下拉回弹修正：选择按钮改用宿主同款 CloseOnPressOutsideParent，点击已展开的触发按钮/「⋯」菜单按钮不会再先关后开，第二次点击可正常收起。",
   "distribution": {
-    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.2.3/huawei-music-theme-1.2.3.echomod",
-    "sha256": "f9d7232ec2ae28fa05da4d9608fe9d8bf0046287f8ecf618a8d0008f967aab57"
+    "artifact": "https://github.com/mingliangsky/mingliangsky/releases/download/huawei-music-theme-v1.2.4/huawei-music-theme-1.2.4.echomod",
+    "sha256": "6dd979318173e5465bbf3e262563ce569c80c7bf84824ad851699fa291c251f0"
   }
 }

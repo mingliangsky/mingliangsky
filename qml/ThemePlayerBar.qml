@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import EchoMusic.PluginSdk
 import EchoMusic.Theme
+import "HmOp.js" as HmOp
 
 // 主窗口底部播放条：宿主 Shell/PlayerBar.qml 持有并排布全部播放控件。
 // 1.2.3 · 按用户确认的简洁版：主题页底栏直接使用宿主原生底栏（透明让出），
@@ -17,23 +18,8 @@ Item {
     // 播放页关闭后，皮肤实例会被宿主销毁；「从播放页进了详情」记录在插件共享 ui.state 中，
     // 这里通过 ui.navigation.observe 监听路由，回到来源路由时重新打开播放页。
     function opDone(op, fn) {
-        if (!op) return;
-        // EchoPluginOperation 没有 finished 属性；0/1 为进行中，>=2 已结束。
-        // 宿主完成一个操作后常会先后补 changed/completed，按 state 只结算一次并断开信号。
-        let done = false;
-        const finish = function () {
-            if (done) return;
-            let state = -1;
-            try { state = Number(op.state); } catch (error) { state = -1; }
-            if (state === 0 || state === 1) return;
-            done = true;
-            try { if (op.changed) op.changed.disconnect(finish); } catch (error) {}
-            try { if (op.completed) op.completed.disconnect(finish); } catch (error) {}
-            fn();
-        };
-        try { if (op.changed) op.changed.connect(finish); } catch (error) {}
-        try { if (op.completed) op.completed.connect(finish); } catch (error) {}
-        finish();
+        // 结算逻辑统一收进 HmOp.settle：只结算一次、结算后断开信号，state >= 2 算完成。
+        HmOp.settle(op, function () { fn(); })
     }
     function routeName(state) {
         if (!state) return "";
@@ -82,13 +68,17 @@ Item {
         }
     }
     Component.onDestruction: {
-        if (root.routeWatch && typeof root.routeWatch.dispose === "function") root.routeWatch.dispose();
+        if (root.routeWatch && typeof root.routeWatch.dispose === "function") {
+            try { root.routeWatch.dispose() } catch (error) {}
+        }
         root.routeWatch = null;
     }
     Timer {
         interval: 2500
         repeat: true
+        // 仅在应用前台时轮询路由，最小化/后台不空转。
         running: root.plugin !== null && root.page !== null && !root.routeWatched
+            && (typeof Qt === "undefined" || !Qt.application || Qt.application.active !== false)
         onTriggered: root.readRoute()
     }
 }

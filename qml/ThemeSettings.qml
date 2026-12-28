@@ -28,4 +28,11 @@ ColumnLayout {
         plugin: root.plugin
         context: root.page
     }
+
+    // 0.1.17 · 宿主的主题标准设置项直接调用 configuration.patch，不经过插件自己的写入回调；
+    // 监听 configuration.changed 重新拉一次快照，让外观中心里的预设判定与汇总跟宿主标准项保持同步。
+    Connections {
+        target: root.configuration
+        function onChanged() { center.loadConfig() }
+    }
 }

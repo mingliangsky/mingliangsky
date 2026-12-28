@@ -23,6 +23,8 @@ Item {
     readonly property string cover: amb.player && amb.player.coverUrl ? String(amb.player.coverUrl) : ""
     readonly property bool motionOn: Theme.store ? Theme.store.motionEnabled !== false : true
     readonly property bool dark: Theme.dark !== false
+    // 宿主窗口不在前台（最小化或被完全遮挡）时暂停封面模糊层，回到前台再恢复，减少后台 GPU 合成。
+    readonly property bool ambientActive: (typeof Qt === "undefined" || !Qt.application) ? true : Qt.application.active !== false
     // 卡片高度 64（折叠）/ 360（展开歌词或队列面板）→ 展开度 0..1。
     // 展开后罩染收敛（折叠 0.36 → 展开 0.18；浅色 0.12 → 0.07），列表文字读起来更清静。
     readonly property real expand: Math.max(0, Math.min(1, (amb.height - 64) / 296))
@@ -66,7 +68,10 @@ Item {
         width: amb.width + 56
         height: amb.height + 56
         opacity: amb.tintLevel
-        layer.enabled: amb.motionOn && amb.visible
+        Behavior on opacity { enabled: amb.motionOn; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
+        // 1.2.4：模糊是静态质感，不随「减少动效」关闭——关闭后原图会以清晰封面直接铺在卡片里。
+        // 只在卡片可见、窗口在前台且有实际高度时启用离屏层，后台/折叠隐藏时自动停掉。
+        layer.enabled: amb.visible && amb.ambientActive && amb.height > 1
         layer.effect: MultiEffect {
             blurEnabled: true
             blurMax: 32

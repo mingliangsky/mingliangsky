@@ -38,6 +38,10 @@ Item {
     signal commandFailed(string message)
 
     readonly property bool playerReady: player !== null && typeof player === "object"
+    // 1.2.4：动效偏好统一在根节点判一次，进度条等子项不再直接解引用可能为空的 Theme.store。
+    readonly property bool motionOn: !Theme.store || Theme.store.motionEnabled !== false
+    // 宿主保留已离开的播放页实例时 page.active 为 false：停止兜底帧采样，共享时钟仍在走时不受影响。
+    readonly property bool pageActive: !root.page || root.page.active === undefined || root.page.active === true
     readonly property var playerClock: playerReady && player.clock && typeof player.clock === "object" ? player.clock : ({})
     readonly property bool advancing: playerReady && (player.playing === true || playerClock.isAdvancing === true)
     readonly property bool hasTrack: playerReady && (player.hasTrack === true || String(player.title || "").length > 0 || String(player.coverUrl || "").length > 0)
@@ -113,6 +117,8 @@ Item {
     }
 
     readonly property real playSize: 72 * scaleFactor * playScale
+    // 由播放页传入的「滑块光晕点缀色」：开关关着时保持原来的白色光晕。
+    property color thumbAccent: "#ffffff"
     readonly property real transportBox: 54 * scaleFactor
     readonly property real smallBox: 44 * scaleFactor
     readonly property real transportGlyphW: 32 * scaleFactor
@@ -347,7 +353,9 @@ Item {
     }
     FrameAnimation {
         // 约 50fps 足够让进度条看起来连续顺滑；有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
-        running: root.visible && root.advancing && Theme.store.motionEnabled && root.sharedPosition < 0
+        // 1.2.4：进度采样与「减少动效」无关，关闭动效后仍需持续推进；窗口不在前台时暂停采样。
+        running: root.visible && root.pageActive && root.advancing && root.sharedPosition < 0
+            && (typeof Qt === "undefined" || !Qt.application || Qt.application.active !== false)
         onTriggered: {
             const now = Date.now()
             if (now - root.lastTick < 20)
@@ -390,7 +398,7 @@ Item {
         anchors.top: parent.top
         height: 40
         opacity: root.live || root.progressInteractive ? 1 : 0.55
-        Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
         readonly property real duration: Math.max(1, root.durationMs)
         readonly property real ratio: Math.max(0, Math.min(1, root.shownPosition / duration))
         readonly property real thumbX: rail.width * ratio
@@ -408,6 +416,23 @@ Item {
         Accessible.description: qsTr("左右方向键每次 5 秒")
         Accessible.onIncreaseAction: if (seek.interactive) root.seekTo(root.shownPosition + 5000)
         Accessible.onDecreaseAction: if (seek.interactive) root.seekTo(Math.max(0, root.shownPosition - 5000))
+        activeFocusOnTab: seek.interactive
+        Keys.onPressed: function (event) {
+            if (!seek.interactive) return
+            if (event.key === Qt.Key_Left) { event.accepted = true; root.seekTo(Math.max(0, root.shownPosition - 5000)) }
+            else if (event.key === Qt.Key_Right) { event.accepted = true; root.seekTo(root.shownPosition + 5000) }
+        }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -2
+            radius: 10
+            color: "transparent"
+            border.width: 1.5
+            border.color: style.accent
+            visible: seek.activeFocus
+            z: 4
+            Accessible.ignored: true
+        }
 
         Rectangle {
             id: rail
@@ -419,8 +444,8 @@ Item {
             radius: height / 2
             visible: !root.live
             color: seek.hot ? "#4dffffff" : "#30ffffff"
-            Behavior on height { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: motion.fast } }
+            Behavior on height { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on color { enabled: root.motionOn; ColorAnimation { duration: motion.fast } }
         }
         // 当前曲目的高潮区间标记（start/end 为 0–1 比例），与宿主一样贴在已播段下层、上下各探出 2px。
         Item {
@@ -448,7 +473,7 @@ Item {
                         radius: 0.75
                         color: "#ffffff"
                         opacity: climaxMark.startAt <= seek.ratio + 0.002 ? 0.22 : 0.62
-                        Behavior on opacity { NumberAnimation { duration: motion.fast } }
+                        Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast } }
                     }
                     Rectangle {
                         visible: climaxMark.endAt > climaxMark.startAt
@@ -459,7 +484,7 @@ Item {
                         radius: 0.75
                         color: "#ffffff"
                         opacity: climaxMark.endAt <= seek.ratio + 0.002 ? 0.22 : 0.62
-                        Behavior on opacity { NumberAnimation { duration: motion.fast } }
+                        Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast } }
                     }
                 }
             }
@@ -481,7 +506,7 @@ Item {
             }
             // 定位/缓冲时轻微呼吸，提示宿主正在处理这次跳转。
             opacity: root.busy ? 0.62 : 1
-            Behavior on opacity { NumberAnimation { duration: motion.fast } }
+            Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast } }
         }
         Rectangle {
             id: thumb
@@ -492,17 +517,17 @@ Item {
             height: width
             radius: width / 2
             color: "#ffffff"
-            Behavior on width { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             Rectangle {
                 anchors.centerIn: parent
                 width: parent.width + (seekMouse.pressed ? 14 : 12)
                 height: width
                 radius: width / 2
-                color: "#2effffff"
+                color: Qt.rgba(root.thumbAccent.r, root.thumbAccent.g, root.thumbAccent.b, 0.18)
                 // 悬停时给一圈很淡的光晕，按住时加重，代替原先只有按下才出现的突然一亮；
                 // 1.2.2：光晕强弱跟随全页统一的沉浸光感强度。
                 opacity: seekMouse.pressed ? 1 : (seekMouse.containsMouse ? 0.5 : 0)
-                Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             }
         }
         Label {
@@ -526,8 +551,8 @@ Item {
             // 5.9.3：拖动时这两枚时间标签整体让位给落点气泡（原来气泡压在它们身上，
             // 一拖就是时间和气泡叠字）。只做淡出，不参与布局，松手立刻回来。
             opacity: seekMouse.pressed ? 0 : 1
-            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: motion.fast } }
+            Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on color { enabled: root.motionOn; ColorAnimation { duration: motion.fast } }
         }
         Label {
             anchors.right: parent.right
@@ -537,7 +562,7 @@ Item {
             color: style.timeLabel
             font: root.hmFont(12, Theme.regularWeight, true)
             opacity: seekMouse.pressed ? 0 : 1
-            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
         }
         // 预览气泡：悬停时显示「当前预览时间 / 总时长 + 所在歌词句」，拖动时贴在拇指上方并显示吸附后的落点。
         Rectangle {
@@ -559,7 +584,7 @@ Item {
             x: Math.max(2, Math.min(seek.width - width - 2, seek.previewAnchorX - width / 2))
             opacity: seek.previewVisible ? 1 : 0
             visible: opacity > 0.001
-            Behavior on opacity { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+            Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
             Rectangle {
                 anchors.fill: parent
                 anchors.topMargin: 2
@@ -656,32 +681,40 @@ Item {
                 height: width
                 readonly property int mode: root.playerReady && root.player.snapshot ? Number(root.player.snapshot.playMode || 0) : 0
                 readonly property string modeLabel: mode === 1 ? qsTr("单曲循环") : mode === 2 ? qsTr("随机播放") : mode === 3 ? qsTr("顺序播放") : qsTr("列表循环")
+                activeFocusOnTab: true
                 Accessible.name: modeButton.modeLabel
                 Accessible.role: Accessible.Button
                 Accessible.onPressAction: root.runCommand("mode", { value: (modeButton.mode + 1) % 4 })
+                Keys.onPressed: function (event) {
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true
+                        root.runCommand("mode", { value: (modeButton.mode + 1) % 4 })
+                    }
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
-                    color: modeHover.pressed ? ink.firm : (modeHover.containsMouse ? ink.soft : "transparent")
-                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                    color: modeHover.pressed ? ink.firm : ((modeHover.containsMouse || modeButton.activeFocus) ? ink.soft : "transparent")
+                    Behavior on color { enabled: root.motionOn; ColorAnimation { duration: motion.fast } }
                 }
                 // 直接复用宿主播放模式图标（与宿主播放选项列表同一套名字），不再自绘：
-                // 按之前的习惯把顺序播放与列表循环对调回来：顺序播放 = repeat（循环双箭头），
-                // 列表循环 = repeat-off，单曲循环 = repeat-once，随机播放 = arrows-shuffle。
+                // 列表循环 = repeat（循环双箭头），顺序播放 = repeat-off（带斜杠的不循环图标），
+                // 单曲循环 = repeat-once，随机播放 = arrows-shuffle。
                 EchoIcon {
                     anchors.centerIn: parent
                     width: root.smallGlyph
                     height: root.smallGlyph
                     color: style.textPrimary
-                    name: modeButton.mode === 1 ? "repeat-once" : modeButton.mode === 2 ? "arrows-shuffle" : modeButton.mode === 3 ? "repeat" : "repeat-off"
+                    name: modeButton.mode === 1 ? "repeat-once" : modeButton.mode === 2 ? "arrows-shuffle" : modeButton.mode === 3 ? "repeat-off" : "repeat"
                     visualScale: modeHover.pressed ? 0.95 : (modeHover.containsMouse ? 1.04 : 1)
-                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    Behavior on visualScale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                 }
                 MouseArea {
                     id: modeHover
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onPressed: modeButton.forceActiveFocus()
                     onClicked: root.runCommand("mode", { value: (modeButton.mode + 1) % 4 })
                 }
                 EchoToolTip {
@@ -698,14 +731,22 @@ Item {
                 width: root.transportBox
                 height: width
                 enabled: root.hasTrack
+                activeFocusOnTab: enabled
                 Accessible.name: qsTr("上一首")
                 Accessible.role: Accessible.Button
                 Accessible.onPressAction: if (previousButton.enabled) root.transport("previous")
+                Keys.onPressed: function (event) {
+                    if (!previousButton.enabled) return
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true
+                        root.transport("previous")
+                    }
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
-                    color: previousHover.pressed ? ink.firm : (previousHover.containsMouse ? ink.soft : "transparent")
-                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                    color: previousHover.pressed ? ink.firm : ((previousHover.containsMouse || previousButton.activeFocus) ? ink.soft : "transparent")
+                    Behavior on color { enabled: root.motionOn; ColorAnimation { duration: motion.fast } }
                 }
                 IconGlyph {
                     anchors.centerIn: parent
@@ -713,7 +754,7 @@ Item {
                     height: root.transportGlyphH
                     opacity: previousButton.enabled ? 1 : 0.35
                     visualScale: previousHover.pressed ? 0.95 : (previousHover.containsMouse ? 1.04 : 1)
-                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    Behavior on visualScale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                     source: Qt.resolvedUrl("../assets/icon-previous.svg")
                 }
                 MouseArea {
@@ -721,6 +762,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onPressed: previousButton.forceActiveFocus()
                     onClicked: if (previousButton.enabled) root.transport("previous")
                 }
                 EchoToolTip {
@@ -739,17 +781,26 @@ Item {
                 enabled: root.hasTrack
                 readonly property bool playing: root.advancing
                 readonly property bool motionOn: !Theme.store || Theme.store.motionEnabled !== false
+                activeFocusOnTab: enabled
                 Accessible.name: playButton.playing ? qsTr("暂停") : qsTr("播放")
                 Accessible.role: Accessible.Button
                 Accessible.onPressAction: if (playButton.enabled) root.transport("toggle")
+                Keys.onPressed: function (event) {
+                    if (!playButton.enabled) return
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true
+                        root.transport("toggle")
+                    }
+                }
                 // 卵石本身就是实心白、三角/双杠在 SVG 里已画成深墨色，外圈不再加任何垫底或光晕：
                 // 卵石不是正圆，任何圆形底都会从边缘漏出一圈，反而显脏。
                 // 播放/暂停两枚图标做短促交叉淡化 + 轻微缩放，不再硬切 source。
                 Item {
                     id: playGlyphStack
                     anchors.fill: parent
-                    scale: playHover.pressed ? 0.95 : (playHover.containsMouse ? 1.04 : 1)
-                    Behavior on scale { enabled: playButton.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    // 1.2.4 · 卵石按压回弹（实验版 E9 验证）：按下 0.93、松手用 OutBack 弹回，hover 收到 1.03。
+                    scale: playHover.pressed ? 0.93 : ((playHover.containsMouse || playButton.activeFocus) ? 1.03 : 1)
+                    Behavior on scale { enabled: playButton.motionOn; NumberAnimation { duration: playHover.pressed ? motion.fast : motion.base; easing.type: playHover.pressed ? Easing.OutCubic : Easing.OutBack; easing.overshoot: 1.6 } }
                     IconGlyph {
                         anchors.fill: parent
                         source: Qt.resolvedUrl("../assets/stone-play.svg")
@@ -774,6 +825,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: playButton.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onPressed: playButton.forceActiveFocus()
                     onClicked: if (playButton.enabled) root.transport("toggle")
                 }
                 EchoToolTip {
@@ -790,14 +842,22 @@ Item {
                 width: root.transportBox
                 height: width
                 enabled: root.hasTrack
+                activeFocusOnTab: enabled
                 Accessible.name: qsTr("下一首")
                 Accessible.role: Accessible.Button
                 Accessible.onPressAction: if (nextButton.enabled) root.transport("next")
+                Keys.onPressed: function (event) {
+                    if (!nextButton.enabled) return
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true
+                        root.transport("next")
+                    }
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
-                    color: nextHover.pressed ? ink.firm : (nextHover.containsMouse ? ink.soft : "transparent")
-                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                    color: nextHover.pressed ? ink.firm : ((nextHover.containsMouse || nextButton.activeFocus) ? ink.soft : "transparent")
+                    Behavior on color { enabled: root.motionOn; ColorAnimation { duration: motion.fast } }
                 }
                 IconGlyph {
                     anchors.centerIn: parent
@@ -805,7 +865,7 @@ Item {
                     height: root.transportGlyphH
                     opacity: nextButton.enabled ? 1 : 0.35
                     visualScale: nextHover.pressed ? 0.95 : (nextHover.containsMouse ? 1.04 : 1)
-                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    Behavior on visualScale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                     source: Qt.resolvedUrl("../assets/icon-next.svg")
                 }
                 MouseArea {
@@ -813,6 +873,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onPressed: nextButton.forceActiveFocus()
                     onClicked: if (nextButton.enabled) root.transport("next")
                 }
                 EchoToolTip {
@@ -828,21 +889,28 @@ Item {
                 y: (transportRow.height - height) / 2
                 width: root.smallBox
                 height: width
+                activeFocusOnTab: true
                 Accessible.name: qsTr("播放队列")
                 Accessible.role: Accessible.Button
                 Accessible.onPressAction: root.queueRequested()
+                Keys.onPressed: function (event) {
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        event.accepted = true
+                        root.queueRequested()
+                    }
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: width / 2
-                    color: queueHover.pressed ? ink.firm : (queueHover.containsMouse ? ink.soft : "transparent")
-                    Behavior on color { ColorAnimation { duration: motion.fast } }
+                    color: queueHover.pressed ? ink.firm : ((queueHover.containsMouse || queueButton.activeFocus) ? ink.soft : "transparent")
+                    Behavior on color { enabled: root.motionOn; ColorAnimation { duration: motion.fast } }
                 }
                 IconGlyph {
                     anchors.centerIn: parent
                     width: root.smallGlyph
                     height: root.smallGlyph
                     visualScale: queueHover.pressed ? 0.95 : (queueHover.containsMouse ? 1.04 : 1)
-                    Behavior on visualScale { NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+                    Behavior on visualScale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                     source: Qt.resolvedUrl("../assets/icon-queue.svg")
                 }
                 MouseArea {
@@ -850,6 +918,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    onPressed: queueButton.forceActiveFocus()
                     onClicked: root.queueRequested()
                 }
                 EchoToolTip {

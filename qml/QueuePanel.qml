@@ -17,38 +17,6 @@ Item {
 
     // 头部按钮的向下提示气泡：宿主 EchoToolTip 只能优先在锚点上方弹出，
     // 放在头部会盖住标题行，这里用面板内自绘气泡固定在按钮下方。
-    component HoverTip: Rectangle {
-        id: tipBox
-        property bool trigger: false
-        property string text: ""
-        property bool shown: false
-        width: tipLabel.implicitWidth + 20
-        height: 28
-        radius: 9
-        // 与 HmStyle.tooltipFill / bubbleBorder / radiusTooltip 同值（内联组件不直接依赖外层 id）。
-        color: style.tooltipFill
-        border.width: 1
-        border.color: style.bubbleBorder
-        z: 100
-        visible: shown
-        opacity: shown ? 1 : 0
-        Behavior on opacity { enabled: !Theme.store || Theme.store.motionEnabled !== false; NumberAnimation { duration: 120 } }
-        onTriggerChanged: if (!trigger) shown = false
-        Timer {
-            interval: 420
-            running: tipBox.trigger && !tipBox.shown
-            onTriggered: tipBox.shown = true
-        }
-        x: Math.round((parent.width - width) / 2)
-        y: parent ? parent.height + 6 : 0
-        Label {
-            id: tipLabel
-            anchors.centerIn: parent
-            text: tipBox.text
-            color: style.textPrimary
-            font: Qt.font({ family: "HarmonyOS Sans SC", pixelSize: 12, weight: 400 })
-        }
-    }
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
     function hmFont(pixelSize, weight, tabular) {
@@ -69,14 +37,14 @@ Item {
         root.addMenuOpen = false
         root.closing = true
         // 宿主关闭了动效偏好时直接收掉，不再硬播 120ms 退场。
-        if (Theme.store && Theme.store.motionEnabled === false) {
+        if (!root.motionAllowed) {
             root.closed()
             return
         }
         outro.restart()
     }
     Component.onCompleted: {
-        if (!Theme.store || Theme.store.motionEnabled !== false) intro.restart()
+        if (root.motionAllowed) intro.restart()
         root.reloadViewRows()
     }
     ParallelAnimation {
@@ -244,12 +212,6 @@ Item {
         root.searchOpen = false
         root.followCurrent = true
         root.previewKey = target.active ? "" : target.key
-    }
-    // 给 PlayerSkin 键盘用：队列面板开着时 ←/→ 切换预览队列（宿主队列抽屉同款）。
-    function stepPreview(delta) {
-        if (!root.visible || !root.canStepQueue(delta)) return false
-        root.stepQueue(delta)
-        return true
     }
     function beginDrag(index, rootY) {
         if (root.dragBusy || root.searchActive || index < 0 || index >= root.viewRows.length) return
@@ -445,6 +407,18 @@ Item {
         if (!root.searchActive) return
         root.searchText = ""
         root.restoreQueueScroll()
+    }
+    // 头部工具按钮共用入口：鼠标点击与读屏激活走同一条逻辑。
+    function triggerHeaderAction(key) {
+        if (key === "search") root.toggleSearch()
+        else if (key === "top") {
+            root.followCurrent = false
+            list.positionViewAtBeginning()
+        } else if (key === "locate") root.locateCurrent(true)
+        else if (key === "add") {
+            if (root.previewingOther) root.showToast(qsTr("预览其他队列时，请先返回正在播放再添加"), "info")
+            else root.addMenuOpen = !root.addMenuOpen
+        } else root.requestClear()
     }
     function toggleSearch() {
         if (root.searchOpen) {
@@ -764,7 +738,7 @@ Item {
     GlassPanel {
         anchors.fill: parent
         kind: "panel"
-        strength: root.glass ? style.glassStrength : 0
+        strength: root.glass ? style.glassStrengthPanel : 0
         radius: style.radiusSheet
     }
     // 面板空白区自己吃掉点击，避免穿透到后面的「点遮罩关闭」层而把面板误关掉。
@@ -871,7 +845,8 @@ Item {
                         height: 13
                         source: Qt.resolvedUrl(switchButton.modelData < 0 ? "../assets/icon-chevron-left.svg" : "../assets/icon-chevron-right.svg")
                     }
-                    HoverTip {
+                    QueueHoverTip {
+                        host: root
                         trigger: switchHover.containsMouse && switchButton.available && !root.confirmClearOpen
                         text: switchButton.modelData < 0 ? qsTr("上一队列") : qsTr("下一队列")
                     }
@@ -881,6 +856,9 @@ Item {
                         hoverEnabled: true
                         enabled: switchButton.available
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        Accessible.name: switchButton.modelData < 0 ? qsTr("上一队列") : qsTr("下一队列")
+                        Accessible.role: Accessible.Button
+                        Accessible.onPressAction: if (switchButton.available) root.stepQueue(switchButton.modelData)
                         onClicked: root.stepQueue(switchButton.modelData)
                     }
                 }
@@ -929,7 +907,8 @@ Item {
                         opacity: (actionButton.isActive ? 1 : 0.35) * 0.92
                         Behavior on opacity { NumberAnimation { duration: motion.fast } }
                     }
-                    HoverTip {
+                    QueueHoverTip {
+                        host: root
                         trigger: actionHover.containsMouse && !(actionButton.modelData.key === "add" && root.addMenuOpen) && !root.confirmClearOpen
                         text: actionButton.modelData.tip
                         x: {
@@ -946,17 +925,10 @@ Item {
                         hoverEnabled: true
                         enabled: actionButton.isActive || actionButton.modelData.key === "add" || actionButton.modelData.key === "search"
                         cursorShape: enabled && (actionButton.isActive || actionButton.modelData.key === "search" || actionButton.modelData.key === "add") ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: {
-                            if (actionButton.modelData.key === "search") root.toggleSearch()
-                            else if (actionButton.modelData.key === "top") {
-                                root.followCurrent = false
-                                list.positionViewAtBeginning()
-                            } else if (actionButton.modelData.key === "locate") root.locateCurrent(true)
-                            else if (actionButton.modelData.key === "add") {
-                                if (root.previewingOther) root.showToast(qsTr("预览其他队列时，请先返回正在播放再添加"), "info")
-                                else root.addMenuOpen = !root.addMenuOpen
-                            } else root.requestClear()
-                        }
+                        Accessible.name: actionButton.modelData.tip
+                        Accessible.role: Accessible.Button
+                        Accessible.onPressAction: if (enabled) root.triggerHeaderAction(actionButton.modelData.key)
+                        onClicked: root.triggerHeaderAction(actionButton.modelData.key)
                     }
                 }
             }
@@ -1070,8 +1042,8 @@ Item {
                 clip: true
                 text: root.searchText
                 onTextEdited: root.searchText = text
-                // 搜索框失去焦点（点了列表里的歌、点了空白或面板正在退场）时，把键盘焦点还给播放页的
-                // 快捷键层；否则焦点悬空，空格 / ←/→ 会像失灵一样没有任何反应。
+                // 搜索框失去焦点（点了列表里的歌、点了空白或面板正在退场）时，把键盘焦点还给播放页；
+                // 否则焦点悬空，插件自己的 Esc 浮层处理会收不到按键。
                 onActiveFocusChanged: {
                     if (!activeFocus && root.searchOpen && root.visible && !root.closing)
                         root.releaseSearchFocus()
@@ -1107,6 +1079,9 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    Accessible.name: qsTr("清空搜索内容")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: root.clearSearchText()
                     onClicked: {
                         root.clearSearchText()
                         searchInput.forceActiveFocus()
@@ -1195,6 +1170,9 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                Accessible.name: qsTr("返回正在播放的队列")
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: root.previewKey = ""
                 onClicked: root.previewKey = ""
             }
         }
@@ -1352,6 +1330,9 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    Accessible.name: row.current && root.playing ? qsTr("暂停") : qsTr("播放")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: root.playRow(row.queueIndex, row.current)
                     onClicked: root.playRow(row.queueIndex, row.current)
                 }
             }
@@ -1473,6 +1454,8 @@ Item {
                 opacity: rowHover.hovered ? 1 : 0
                 visible: opacity > 0.001
                 Accessible.name: qsTr("移出队列")
+                Accessible.role: Accessible.Button
+                Accessible.onPressAction: root.removeRow(row.queueIndex)
                 Behavior on opacity { NumberAnimation { duration: motion.fast } }
                 Rectangle {
                     anchors.fill: parent
@@ -1709,6 +1692,9 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
+            Accessible.name: qsTr("回到当前播放")
+            Accessible.role: Accessible.Button
+            Accessible.onPressAction: root.returnToCurrent()
             onClicked: root.returnToCurrent()
         }
     }
@@ -1874,6 +1860,9 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        Accessible.name: String(addMenuItem.modelData.label || "") + "，" + String(addMenuItem.modelData.hint || "")
+                        Accessible.role: Accessible.Button
+                        Accessible.onPressAction: root.addCurrent(addMenuItem.modelData.placement)
                         onClicked: root.addCurrent(addMenuItem.modelData.placement)
                     }
                 }
@@ -1993,6 +1982,9 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    Accessible.name: qsTr("取消清空")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: root.confirmClearOpen = false
                     onClicked: root.confirmClearOpen = false
                 }
             }
@@ -2019,6 +2011,9 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
+                    Accessible.name: qsTr("确认清空队列")
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: root.clearQueue()
                     onClicked: root.clearQueue()
                 }
             }

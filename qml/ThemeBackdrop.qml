@@ -24,9 +24,9 @@ Item {
     readonly property bool dark: Theme.dark
     readonly property real glow: (typeof values.redGlow === "number" ? values.redGlow : 45) / 100
     readonly property bool motionAllowed: Theme.store ? Theme.store.motionEnabled !== false : true
-    readonly property color baseTop: root.dark ? "#201f21" : "#ffffff"
-    readonly property color baseMid: root.dark ? "#1e1d1f" : "#fbfafb"
-    readonly property color baseBottom: root.dark ? "#191819" : "#f3f0f2"
+    readonly property color baseTop: root.dark ? "#201f21" : "#f9f6f8"
+    readonly property color baseMid: root.dark ? "#1e1d1f" : "#f4f0f2"
+    readonly property color baseBottom: root.dark ? "#191819" : "#ebe6ea"
 
     // 宿主会按当前封面主色在页面上半部叠加一层"封面氛围"渐变（顶部约 30% 不透明度、
     // 到 80% 高度归零），深色下就是"上半暖亮、下半冷暗"的阴阳分界。
@@ -78,12 +78,23 @@ Item {
         anchors.top: parent.top
         height: Math.min(260, root.height * 0.34)
         gradient: Gradient {
-            GradientStop { position: 0; color: root.dark ? "#12ffffff" : "#b8ffffff" }
-            GradientStop { position: 0.55; color: root.dark ? "#06ffffff" : "#48ffffff" }
+            GradientStop { position: 0; color: root.dark ? "#12ffffff" : "#8cffffff" }
+            GradientStop { position: 0.55; color: root.dark ? "#06ffffff" : "#33ffffff" }
             GradientStop { position: 1; color: "#00ffffff" }
         }
     }
 
+    // 0.1.17 · 背景遮罩（宿主标准项 backgroundShade）：主题皮肤激活后宿主不再绘制 ThemeBackground 里的
+    // themeBackgroundShade，由主题背景组件按宿主同一算法补齐（深色压黑 / 浅色压白，0–85 → 0–0.85），并随宿主实时值联动。
+    // 1.2.4 修订 · 压底不压光：遮罩摆在底色与天光之上、华为红余光之下，拉高遮罩只压底，余光层次不会被一并压灰。
+    Rectangle {
+        objectName: "themeBackgroundShade"
+        anchors.fill: parent
+        visible: opacity > 0
+        color: root.dark ? "#000000" : "#ffffff"
+        opacity: Math.max(0, Math.min(85, Number(Theme.store && Theme.store.backgroundShade !== undefined ? Theme.store.backgroundShade : 0))) / 100
+        Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+    }
     // 华为红光晕：使用预烘好的 256px 径向渐变，只做缩放；保持静态，不再跑几乎看不出的呼吸透明度动画。
     Item {
         id: glowTop
@@ -91,7 +102,7 @@ Item {
         y: root.height * -0.48
         width: Math.max(root.width, root.height) * 0.68
         height: width
-        opacity: root.glow * (root.dark ? 0.075 : 0.032)
+        opacity: root.glow * (root.dark ? 0.075 : 0.05)
         visible: opacity > 0.001
         Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
         Image {
@@ -112,7 +123,7 @@ Item {
         y: root.height * 0.66
         width: Math.max(root.width, root.height) * 0.62
         height: width
-        opacity: root.glow * (root.dark ? 0.032 : 0.014)
+        opacity: root.glow * (root.dark ? 0.032 : 0.022)
         visible: opacity > 0.001
         Image {
             anchors.centerIn: parent

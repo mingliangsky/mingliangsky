@@ -6,35 +6,26 @@ import EchoMusic.Controls
 import EchoMusic.Playback
 
 // 1.2.3 · 播放页音量面板：内容继续直接对齐宿主原生 PlaybackVolumePanel 的控件、排版与交互；
-// 外层底壳改用插件当前 HmStyle + GlassPanel 的深色磨砂半透明膜，与队列/皮肤设置浮层统一质感。
+// 外层底壳直接复用宿主浮层统一的 EchoFloatingSurface（与「主题页底栏」音量弹层同一套
+// 20px 圆角、Theme.floating 实色膜、1px 描边与外侧投影）。
 // 复用宿主 EchoTextLine / EchoIconButton / PlaybackLevelValue / PlaybackLevelSlider /
-// EchoActionButton / EchoDivider / EchoDashedFrame 与插件深色浮层色彩，
+// EchoActionButton / EchoDivider / EchoDashedFrame 与宿主 Theme.floating 浮层色彩，
 // 保留插件侧乐观值 + 50ms 节流、滚轮 ±5、静音恢复与开合动画。
 Item {
     id: root
 
     // 动效时长统一走 token，见 HmMotion.qml。
     HmMotion { id: motion }
-    // 浮层深色半透明底、1px 柔边与圆角统一走 HmStyle。
+    // 仅用于统一的 20px 面板内边距。
     HmStyle { id: style }
 
     required property var player
     signal closed
-    // 面板玻璃层跟随「透明磨砂玻璃」开关；宿主原生面板本身没有磨砂层，保留属性兼容调用方。
+    // 保留原调用契约；音量面板已改为同款实色浮层膜，不再依赖背景采样。
     property bool glass: true
 
-    // 播放页皮肤固定为深色底壳，音量的文字/图标/滑轨色跟随插件深色 token，
-    // 不随宿主深浅色切换——避免宿主切到浅色外观时暗色文字落在深色磨砂膜上不可读。
-    readonly property ThemeColors colors: ThemeColors {
-        tone: style.textStrong
-        text: style.textStrong
-        secondaryText: style.textMuted
-        elevated: style.panelFill
-        card: "#1cffffff"
-        border: style.panelBorder
-        accent: style.accent
-        accentText: style.accentDangerText
-    }
+    // 与宿主原生音量弹层同一套浮层色彩：文字、图标、滑轨跟随宿主深浅色自动切换。
+    readonly property ThemeColors colors: Theme.floating
 
     // 进场淡入 + 上浮 8px，退场反向 120ms 后再通知外部销毁。
     property bool closing: false
@@ -43,13 +34,13 @@ Item {
             return
         root.closing = true
         // 宿主关闭了动效偏好时直接收掉，不再硬播 120ms 退场。
-        if (Theme.store && Theme.store.motionEnabled === false) {
+        if (!root.motionAllowed) {
             root.closed()
             return
         }
         outro.restart()
     }
-    Component.onCompleted: if (Theme.store && Theme.store.motionEnabled) intro.restart()
+    Component.onCompleted: if (root.motionAllowed) intro.restart()
     scale: 1
     transformOrigin: Item.Bottom
     ParallelAnimation {
@@ -95,7 +86,7 @@ Item {
     readonly property string gainDbText: root.boosted ? (20 * Math.log10(root.shownVolume / 100)).toFixed(1) : ""
 
     width: 320
-    implicitHeight: layout.implicitHeight + 40
+    implicitHeight: layout.implicitHeight + style.space20 * 2
 
     // 宿主回声追上本地乐观值后立即交还控制权；超时没追上则回落到宿主真实值，避免假装成功。
     onVolumeValueChanged: {
@@ -154,19 +145,27 @@ Item {
         root.queueVolume(root.referenceVolume, true)
     }
 
-    // 插件当前浮层质感：HmStyle 深色半透明底 + 1px 柔边 + GlassPanel 轻磨砂高光，圆角与队列/皮肤设置一致。
-    Rectangle {
+    // 宿主浮层同款外框：主题页底栏音量弹层也在用的 EchoFloatingSurface，
+    // 提供 20px 圆角与外侧两档投影；面板内的实色膜 Layer 负责底色与描边。
+    EchoFloatingSurface {
+        objectName: "huaweiVolumeSurface"
         anchors.fill: parent
-        radius: style.radiusSheet
-        color: style.panelFill
-        border.width: 1
-        border.color: style.panelBorder
+        radius: Theme.popoverRadius
+        color: Theme.floating.elevated
+        // 实色膜由内层 Rectangle 绘制；关闭外层背景采样，避免在深色播放页上重复模糊并透色发灰。
+        frostedEnabled: false
     }
-    GlassPanel {
+    // 与宿主主题页底栏音量弹层一致的实色膜：浅色 #fbfafb / 深色 #1e1d1f + 1px 浮层描边。
+    // EchoFloatingSurface 继续提供同款 20px 圆角与外侧投影；内层实色填充避免面板在深色播放页上
+    // 因主题 recipeOpacity 透出底层而发灰，也让说明展开/收起时保持同一张膜。
+    Rectangle {
+        objectName: "huaweiVolumeSurfaceFill"
         anchors.fill: parent
-        kind: "panel"
-        strength: root.glass ? style.glassStrength : 0
-        radius: style.radiusSheet
+        radius: Theme.popoverRadius
+        color: Theme.floating.elevated
+        border.width: 1
+        border.color: Theme.floating.surfaceOutline
+        antialiasing: true
     }
     // 面板空白区自己吃掉点击，避免点到标题/留白时穿透到后面的「点遮罩关闭」层。
     MouseArea {
@@ -187,9 +186,9 @@ Item {
     // —— 以下内容、排版、文案与宿主 PlaybackVolumePanel.qml 一致 ——
     ColumnLayout {
         id: layout
-        x: 20
-        y: 20
-        width: root.width - 40
+        x: style.space20
+        y: style.space20
+        width: root.width - style.space20 * 2
         spacing: 0
 
         RowLayout {

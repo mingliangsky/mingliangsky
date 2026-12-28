@@ -26,7 +26,9 @@ Item {
         return Qt.font(spec)
     }
     required property EchoPluginViewContext page
-    property font baseFont: Theme.store.lyricBaseFont
+    property font baseFont: Theme.store && Theme.store.lyricBaseFont
+        ? Theme.store.lyricBaseFont
+        : Qt.font({ family: style.sansFamily, pixelSize: 24, weight: 500 })
     property color playedColor: Theme.text
     property color unplayedColor: Theme.secondaryText
     property color secondaryColor: {
@@ -85,13 +87,16 @@ Item {
     readonly property var player: page && page.player ? page.player : null
     readonly property bool playerReady: player !== null && typeof player === "object"
     readonly property var lyricsInfo: playerReady && player.lyricsInfo ? player.lyricsInfo : ({})
-    readonly property bool live: visible && page.active && Window.window !== null && Window.window.visible && Window.window.visibility !== Window.Minimized
+    // 1.2.4：窗口销毁/切换时 Window.window 可能为 null，先缓存再逐项判空；
+    // 同时把窗口失焦（被其它应用盖住）纳入暂停条件，失焦时停止采样与滚动，回来再无缝对齐当前行。
+    readonly property var hostWindow: Window.window
+    readonly property bool live: visible && root.page !== null && root.page.active === true
+        && root.hostWindow !== null && root.hostWindow.visible === true
+        && root.hostWindow.visibility !== Window.Minimized && root.hostWindow.active !== false
     property bool followCurrent: true
     property real renderTime: playerReady ? player.positionMs : 0
     // 1.2.1：减少动效时歌词滚动与行间明暗切换都直接落位，不再播补间动画。
     readonly property bool liveMotion: !Theme.store || Theme.store.motionEnabled !== false
-    // 歌词换一次就滚一次当前行。
-    property int lyricRevision: 0
 
     // —— 间奏三点指示（沿用宿主 LyricInterlude + InterludeDots，间奏区间由插件可读的歌词行自行计算）——
     // 宿主 LyricTimeline.model 只接受原生 LyricModel，插件侧拿不到；这里按同样的口径
@@ -211,7 +216,6 @@ Item {
                 root.renderTime = root.player.samplePosition();
         }
         function onLyricChanged() {
-            root.lyricRevision += 1;
             root.refreshInterludeGaps();
             root.scheduleInterlude(true);
             if (root.live && root.followCurrent && !lines.dragging && !lines.flicking)
@@ -252,6 +256,29 @@ Item {
             target = index * (lines.contentHeight / count) - anchor
         }
         lines.contentY = Math.max(0, Math.min(target, maxY))
+    }
+    // 1.2.4 · 滚动/焦点优化：用户滚回当前句附近时自动恢复跟随，避免轻微拖动后一直停在「返回当前行」；
+    // 真正滚远阅读前文/后文时仍保持手动阅读，不抢滚动。
+    function currentAnchorDistance() {
+        if (!root.playerReady || !root.live)
+            return -1
+        const index = root.player.lyricsInfo.currentIndex
+        if (index === undefined || index < 0)
+            return -1
+        const item = lines.itemAtIndex(index)
+        if (!item)
+            return -1
+        const anchor = lines.height * Math.max(0, Math.min(1, root.alignPosition))
+        const maxY = Math.max(0, lines.contentHeight - lines.height)
+        const target = Math.max(0, Math.min(item.y - anchor, maxY))
+        return Math.abs(lines.contentY - target)
+    }
+    function resumeFollowIfNearCurrent() {
+        if (root.followCurrent || !root.live || !root.playerReady || lines.dragging || lines.flicking)
+            return
+        const distance = root.currentAnchorDistance()
+        if (distance >= 0 && distance <= Math.max(28, Math.round(root.baseFont.pixelSize)))
+            root.followCurrent = true
     }
 
     // 窗口尺寸变了（含全屏切换、双栏/单栏切换、拖窗），视口宽高在拖动期间会连续变化：
@@ -296,7 +323,7 @@ Item {
         // 这里单独放宽到约 55fps；其余按行换色的动画仍由 Behavior 的 token 控制，不受影响。
         // 有共享采样时这条自己采样就停掉，避免和 PlayerSkin 重复调 samplePosition。
         running: root.live && root.playerReady && root.player.clock && root.player.clock.isAdvancing === true
-            && Theme.store.motionEnabled && root.sharedPosition < 0
+            && root.liveMotion && root.sharedPosition < 0
         onTriggered: {
             const now = Date.now()
             if (now - root.lastTick < 18)
@@ -335,8 +362,16 @@ Item {
     // 让滑块从紧到松的变化肉眼明显；同时按字号缩放，字号调大行距一起变大。
     spacing: Math.round(Math.max(0.02, 0.35 + (root.lineGap - 100) * 0.011) * root.baseFont.pixelSize)
         onMovementStarted: if (root.live) root.followCurrent = false
-        onFlickingChanged: if (!flicking && root.followCurrent && root.playerReady)
-            root.scrollToCurrent()
+        onMovementEnded: root.resumeFollowIfNearCurrent()
+        onFlickingChanged: {
+            if (flicking)
+                return
+            if (root.followCurrent && root.playerReady)
+                root.scrollToCurrent()
+            else
+                root.resumeFollowIfNearCurrent()
+        }
+        Accessible.name: qsTr("歌词")
         Behavior on contentY {
             enabled: root.liveMotion && !lines.dragging && !lines.flicking
             // 5.8.1：换行滚动从 320ms 收到 240ms。一句歌词只走 60px 左右，320ms 会明显“追不上”唱到的地方，
@@ -425,7 +460,7 @@ Item {
                 pageHeight: root.height
                 animation: interludeAnimation
                 color: root.playedColor
-                motionEnabled: Theme.store.motionEnabled
+                motionEnabled: root.liveMotion
             }
 
             Item {
@@ -453,7 +488,7 @@ Item {
                 font: line.lineFont
                 playedColor: root.playedColor
                 unplayedColor: root.unplayedColor
-                animateWords: Theme.store.motionEnabled
+                animateWords: root.liveMotion
                 wrap: true
             }
             // 5.9.9：行首不再挂「男：」标签，标签按原词自己成行。
@@ -492,6 +527,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         text: qsTr("返回当前行")
+        Accessible.name: qsTr("返回当前播放的歌词行")
         onClicked: {
             root.followCurrent = true
             root.scrollToCurrent()

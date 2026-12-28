@@ -31,34 +31,16 @@ Item {
         anchors.topMargin: 18
         // 图标与字之间必须留气口：原来 spacing 为 0，方块紧贴单词首字母，看着像图标被字压住。
         spacing: 10
-        Rectangle {
+        Image {
             width: 26
             height: 26
-            radius: 8
-            color: Theme.accent
-            border.width: 1
-            border.color: Theme.dark ? "#33ffffff" : "#1a000000"
-            gradient: Gradient {
-                GradientStop { position: 0; color: Theme.dark ? style.accentHover : style.accent }
-                GradientStop { position: 1; color: Theme.dark ? "#d52e25" : "#dc3027" }
-            }
             anchors.verticalCenter: parent.verticalCenter
-            // 顶部一点高光，让红色方块有鹅卵石按键的立体感。
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 1
-                height: 10
-                radius: 7
-                color: "#24ffffff"
-            }
-            Text {
-                anchors.centerIn: parent
-                text: "♪"
-                color: "#ffffff"
-                font: root.hmFont(15, Theme.semiboldWeight)
-            }
+            source: Qt.resolvedUrl("../assets/app-icon.png")
+            sourceSize.width: 52
+            sourceSize.height: 52
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
         }
         // 词标：前半截正文色、后半截华为红，两段之间只留 1px，读起来是一个词。
         Row {

@@ -6,9 +6,12 @@ import EchoMusic.Theme
 // 1.2.3 · 全插件统一居中弹层骨架：
 // 遮罩（#99000000）→ 顶部华为红氛围 → 圆角 24 玻璃弹窗 → 标题/副标题/统一关闭键 → 内容槽。
 // 足迹当日/档案/目标弹层使用它；后续新弹层直接套用，不再各自画一套遮罩和关闭键。
-Item {
+FocusScope {
     id: root
-    HmStyle { id: style }
+    // 弹层打开时把焦点收进弹层作用域，保证 Esc 能关闭、Tab 不会跑到背后的页面。
+    focus: visible
+    onVisibleChanged: if (visible) root.forceActiveFocus()
+    HmStyle { id: style; dark: root.dark }
     HmMotion { id: motion }
     property string title: ""
     property string subtitle: ""
@@ -27,6 +30,13 @@ Item {
     readonly property alias bodyItem: body
     default property alias contentData: body.data
     signal closeRequested()
+    // 弹层内焦点位于任意子控件时，Esc 冒泡到弹层根节点统一关闭。
+    Keys.onEscapePressed: function (event) {
+        if (root.closeOnScrim && root.visible) {
+            event.accepted = true
+            root.closeRequested()
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -34,6 +44,8 @@ Item {
         MouseArea {
             anchors.fill: parent
             enabled: root.closeOnScrim
+            // 点击遮罩关闭只是辅助操作，不单独暴露给读屏。
+            Accessible.ignored: true
             onClicked: root.closeRequested()
         }
     }
@@ -51,6 +63,7 @@ Item {
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
+            Accessible.ignored: true
             onWheel: function (wheel) { wheel.accepted = true }
         }
         // 顶部华为红氛围
@@ -61,7 +74,7 @@ Item {
             height: style.modalGlowHeight
             radius: card.radius
             gradient: Gradient {
-                GradientStop { position: 0; color: root.dark ? "#33f04438" : "#1ff04438" }
+                GradientStop { position: 0; color: style.palAccentWashStrong }
                 GradientStop { position: 0.65; color: "#00f04438" }
                 GradientStop { position: 1; color: "#00f04438" }
             }
