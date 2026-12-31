@@ -18,6 +18,7 @@ Item {
     HmInk { id: ink }
     // 1.2.2：浮层、圆角与文字层级统一走 HmStyle。
     HmStyle { id: style }
+    HmPlayerCatalog { id: catalog }
 
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
     // spacing 可选（像素字距），不传就保持默认字距。
@@ -61,7 +62,25 @@ Item {
     }
     // 播放页固定为深色底：内部组件统一使用固定深色底，不再依赖未定义的 root.dark。
     readonly property bool dark: true
-    readonly property bool wide: width * hostScale >= 860 && height * hostScale >= 560
+    // 批次 2（实验版 F）：播放页三档自适应（用视觉等效尺寸 viewW/viewH 判断，与宿主界面缩放比例无关）：
+    //   0 宽松双栏（宽 ≥1200 且高 ≥600）：沿用原经典几何，常用窗口与最大化位置不偏移；
+    //   1 均衡双栏（宽 1000–1200 或高 560–600 未满宽松档）：收紧封面与左右边距，歌词列更宽；
+    //   2 极窄单栏（宽 <1000 或高 <560）：封面居中 + 下方紧凑歌词带（纵向余量不足自动收起）。
+    readonly property real viewW: width * hostScale
+    readonly property real viewH: height * hostScale
+    // 1.2.5 · S5 三档断点 48ms 防抖：拖动窗口穿过 1200/1000 临界值时布局不来回抖，停稳后一次落位。
+    function tierFor(w, h) { return (w >= 1200 && h >= 600) ? 0 : ((w >= 1000 && h >= 560) ? 1 : 2) }
+    property int layoutTier: root.tierFor(root.viewW, root.viewH)
+    property bool tierSettled: false
+    Timer {
+        id: tierDebounce
+        interval: 48
+        repeat: false
+        onTriggered: root.layoutTier = root.tierFor(root.viewW, root.viewH)
+    }
+    onViewWChanged: if (root.tierSettled) tierDebounce.restart()
+    onViewHChanged: if (root.tierSettled) tierDebounce.restart()
+    readonly property bool wide: layoutTier < 2
     readonly property real lyricScale: (typeof values.lyricScale === "number" ? values.lyricScale : 120) / 100
     readonly property int lyricWeight: Math.max(300, Math.min(700, Math.round(Number(typeof values.lyricWeight === "number" ? values.lyricWeight : 500) / 100) * 100))
     readonly property real lyricLetterSpacing: Math.max(-1, Math.min(3, typeof values.lyricLetterSpacing === "number" ? values.lyricLetterSpacing : 0))
@@ -164,12 +183,14 @@ Item {
     }
     FrameAnimation {
         // 1.2.4：共享时钟是进度条与歌词的数据源，不受「减少动效」影响，关闭动效也照常走时；
-        // 省电档把采样降到约 30Hz；后台、最小化或离开播放页时停止。
-        running: root.sceneActive && root.advancing
+        // 1.2.5 实机复查：点桌面失焦时进度条与歌词仍需照常走时，只在最小化、窗口隐藏或离开播放页时暂停采样。
+        running: root.clockActive && root.advancing
         onTriggered: {
             const now = Date.now()
             // 省电档把共享时钟采样从约 60Hz 降到约 30Hz，进度条与歌词依然连续。
-            if (now - root.clockSampleAt < (root.saverMode ? 33 : 16))
+            // 1.2.5 · O1：窗口失焦（点桌面/切到别的窗口）时不停止走时，只把共享采样降到同一 30Hz 档，
+            // 歌词、进度条与时钟照常推进，后台重绘频率减半；焦点回到窗口立即恢复 60Hz。
+            if (now - root.clockSampleAt < ((root.saverMode || !root.windowActive) ? 33 : 16))
                 return
             root.clockSampleAt = now
             root.readClock()
@@ -183,10 +204,7 @@ Item {
     readonly property var snapshot: playerReady && player.snapshot && typeof player.snapshot === "object" ? player.snapshot : ({})
 
     readonly property string quality: root.snapshot.effectiveQuality || root.snapshot.quality || ""
-    readonly property var qualityTags: ({
-        "standard": "SD", "higher": "HQ", "flac": "SQ", "hi_res": "HR",
-        "viper_tape": "VPT", "viper_clear": "VPC", "viper_atmos": "VPA", "cloud": "CLD"
-    })
+    readonly property var qualityTags: catalog.qualityTags
     readonly property real playerVolume: playerReady && typeof player.volume === "number" ? Math.max(0, Math.min(150, player.volume)) : 80
     readonly property string qualityLabel: root.snapshot.sourceKind === "cloud" ? qsTr("云盘音频") : ({
         "standard": qsTr("标准音质"), "higher": qsTr("高品质音频"), "flac": qsTr("无损音频"),
@@ -203,18 +221,7 @@ Item {
         }
         return "#c3c8d0"
     }
-    readonly property var qualityOptions: {
-        return [
-            { value: "cloud", label: qsTr("云盘文件"), detail: qsTr("云盘音频"), tag: "CLD", color: "#9aa3b2" },
-            { value: "standard", label: qsTr("标准"), detail: qsTr("标准音质"), tag: "SD", color: "#c3c8d0" },
-            { value: "higher", label: qsTr("高品质"), detail: qsTr("高品质音频"), tag: "HQ", color: "#9d86ff" },
-            { value: "flac", label: qsTr("无损"), detail: qsTr("无损音频"), tag: "SQ", color: "#4ea8ff" },
-            { value: "hi_res", label: qsTr("Hi-Res"), detail: qsTr("超高清音频"), tag: "HR", color: "#e8b34a" },
-            { value: "viper_tape", label: qsTr("蝰蛇母带"), detail: qsTr("需超级VIP"), tag: "VPT", color: "#f06a6a" },
-            { value: "viper_clear", label: qsTr("蝰蛇超清"), detail: qsTr("需超级VIP"), tag: "VPC", color: "#3fc8e8" },
-            { value: "viper_atmos", label: qsTr("蝰蛇全景声"), detail: qsTr("需超级VIP"), tag: "VPA", color: "#a78bfa" }
-        ]
-    }
+    readonly property var qualityOptions: catalog.qualityOptions
     property bool qualityOpen: false
     // 音质浮层与音量面板同源：直接取宿主浮层色板，随浅色/深色外观自动切换。
     readonly property ThemeColors qualityColors: Theme.floating
@@ -229,23 +236,57 @@ Item {
     // 宿主保留已离开的页面实例时，page.active 为 false：此时隐藏的离屏层与动态封面也应停掉。
     readonly property bool pageActive: root.page !== null && root.page !== undefined && root.page.active === true
     readonly property bool renderActive: root.visible && root.pageActive
-    readonly property bool sceneActive: root.renderActive && root.windowActive
+    // 1.2.5 · S2 补齐：0.1.18 呈现可见性（ui.presentationVisibility）经动态创建的 PresentationScope 探测；
+    // 旧宿主没有该 QML 类型时创建失败并回退为“始终可见”，不阻塞播放页加载。
+    property var presentationScope: null
+    property bool presentationSeen: false
+    property bool presentationPresented: true
+    readonly property bool presentationOnScreen: !root.presentationSeen || root.presentationPresented
+    readonly property bool sceneActive: root.renderActive && root.windowActive && root.presentationOnScreen
+    readonly property bool clockActive: root.renderActive && root.presentationOnScreen
+        && (Window.window === null || (Window.window.visible === true && Window.window.visibility !== Window.Minimized))
+    function initPresentationScope() {
+        if (root.presentationScope)
+            return
+        try {
+            const obj = Qt.createQmlObject('import EchoMusic.PluginSdk; PresentationScope { visible: true; opacity: 1; width: 1; height: 1 }', root, "huaweiPresentationScope")
+            if (!obj)
+                return
+            root.presentationScope = obj
+            obj.width = Qt.binding(function () { return root.width })
+            obj.height = Qt.binding(function () { return root.height })
+            obj.presentedChanged.connect(function () {
+                if (!root.presentationScope)
+                    return
+                root.presentationPresented = root.presentationScope.presented === true
+                if (root.presentationPresented)
+                    root.presentationSeen = true
+            })
+            root.presentationPresented = obj.presented === true
+            if (root.presentationPresented)
+                root.presentationSeen = true
+        } catch (error) {
+            root.presentationScope = null
+        }
+    }
+    onClockActiveChanged: if (root.clockActive && root.playerReady) root.readClock()
     readonly property bool saverMode: root.performanceMode === "saver"
     // smooth（流畅优先）关闭封面 3D 倾斜/按压与指针视差，保留动态封面与基本过渡；saver 关闭动态封面与重动效。
     readonly property bool smoothMode: root.performanceMode === "smooth"
     // 1.2.2 特别版：封面物理交互（倾斜 / 按压 / 指针扫光）。
-    // 1.2.3：专辑墙与液态玻璃背景已整体移除，播放页底色由「专辑哑光变色」或纯深色底承担。
+    // 1.2.3：专辑墙与液态玻璃背景已整体移除；1.2.5 起封面沉浸哑光背景固定开启，
+    // 外观中心的「专辑哑光变色」开关已按用户要求移除，旧配置里的 matteTint:false 不再生效。
     readonly property bool coverTiltOn: root.values.coverTilt !== false
-    readonly property bool matteTintOn: root.values.matteTint !== false
-    // 1.2.4 · 封面副色点缀（实验版 E9 验证后择优并入正式版，默认关闭）：
-    // 从封面上离平均色最远的那格取一个副色，只点缀「进度条滑块光晕」与「收藏心」，
-    // 页签选中态、已播进度条仍是华为红；开关关着时与上一版观感完全一致。
+    readonly property bool matteTintOn: true
+    // 1.2.5 · S1 补齐「封面副色点缀」：从封面上离平均色最远的那格里取一个副色，
+    // 开关打开时点缀「进度条滑块光晕」「收藏心」、封面双缘高光与描边；默认关闭，关着即纯华为红。
     readonly property bool coverAccentOn: root.values.coverAccentOn === true
-    property color coverAccentRaw: "#f04438"
+    property color coverAccentRaw: "#e84026"
     readonly property color coverAccent: {
         const c = root.coverAccentRaw
         const lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
         if (root.dark) {
+            // 深色：拉饱和再按目标亮度等比提亮，避免副色沉进浓雾里认不出来。
             const sat = 0.85
             const k = lum > 0.02 ? Math.min(2.6, 0.50 / lum) : 1
             const r2 = (lum + (c.r - lum) * sat) * k
@@ -253,29 +294,30 @@ Item {
             const b2 = (lum + (c.b - lum) * sat) * k
             return Qt.rgba(Math.min(1, Math.max(0, r2)), Math.min(1, Math.max(0, g2)), Math.min(1, Math.max(0, b2)), 1)
         }
+        // 浅色：压成与正文同级的深色档，米白底上仍可辨认。
         const k2 = lum > 0.02 ? Math.min(1.8, 0.42 / lum) : 1
         return Qt.rgba(Math.min(1, c.r * k2), Math.min(1, c.g * k2), Math.min(1, c.b * k2), 1)
     }
-    // 1.2.4 视觉修订 · 哑光色雾背景（播放页）：
-    // 封面 4×4 网格取色 → 主色 60% / 次色 30% / 底色 10% 叠渐变 → 深色压黑蒙层、浅色高明度低饱和
-    // → 上下各 22% 收黑（浅色收白）。全程只用 Canvas 取色 + Gradient，无 ShaderEffect、无 layer 实时模糊。
-    // 参数（1.2.4 定稿口径，对华为原生「有色相、无细节、不发光」的雾）：
-    //   深色：饱和度 0.80、亮度上限 0.48、与 #141013 混入 22%、黑蒙层 40%、上下收黑 55% / 70%
-    //   浅色：饱和度 0.40、向白混合 72%、白蒙层 55%、上下收白 40% / 55%
+    // 插件自绘里所有「细节点缀」统一取这个色：开关关着就是华为红。
+    readonly property color detailAccent: root.coverAccentOn ? root.coverAccent : style.accent
+    // 1.2.5 修订 · 封面沉浸暖深灰背景（实验版）：
+    // 对齐华为音乐原生播放页：顶部封面光晕 → 中段暖深灰 → 底部收暗，再保留实验版柔光/漂移层次；
+    // 深色：饱和度 0.62、亮度上限 0.46（S4：压低极端亮色封面以保证已唱绿字对比度）、混入近黑 12%、不再整页压黑；中段×0.50、底色×0.55；浅色不变。
     // 取色未回来前用中性底、不用品牌红：网络封面慢时不会先闪一片亮红。
-    property color fogMainA: root.dark ? "#17151a" : "#efece9"
-    property color fogSubA: root.dark ? "#211d21" : "#e2dcd6"
-    property color fogBaseA: root.dark ? "#141013" : "#f7f5f3"
-    property color fogMainB: root.dark ? "#17151a" : "#efece9"
-    property color fogSubB: root.dark ? "#211d21" : "#e2dcd6"
-    property color fogBaseB: root.dark ? "#141013" : "#f7f5f3"
-    readonly property real fogSatDark: 0.80
-    readonly property real fogLumCapDark: 0.48
-    readonly property real fogDarkMix: 0.22
-    readonly property real fogVeilDark: 0.40
-    readonly property real fogSatLight: 0.40
-    readonly property real fogWhiteMixLight: 0.72
-    readonly property real fogVeilLight: 0.55
+    property color fogMainA: root.dark ? style.playerFogTop : "#f6f6f5"
+    property color fogSubA: root.dark ? style.playerFogMid : "#e7e5e3"
+    property color fogBaseA: root.dark ? style.playerFogBase : "#fbfbfa"
+    property color fogMainB: root.dark ? style.playerFogTop : "#f6f6f5"
+    property color fogSubB: root.dark ? style.playerFogMid : "#e7e5e3"
+    property color fogBaseB: root.dark ? style.playerFogBase : "#fbfbfa"
+    // 实验版「聚光」：比正式版更敢上色，但不再把整页抬成亮灰
+    readonly property real fogSatDark: 0.62
+    readonly property real fogLumCapDark: 0.46
+    readonly property real fogDarkMix: 0.12
+    readonly property real fogVeilDark: 0.0
+    readonly property real fogSatLight: 0.55
+    readonly property real fogWhiteMixLight: 0.60
+    readonly property real fogVeilLight: 0.44
     function fogClamp(v) { return Math.max(0, Math.min(255, v)) }
     function fogTone(r, g, b, dark) {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b
@@ -289,11 +331,11 @@ Item {
                 const k = cap / Math.max(1, lum)
                 rr *= k; gg *= k; bb *= k
             }
-            // 再按 fogDarkMix 混入深底 #141013，把亮斑压成哑光色
+            // 1.2.5 · 再按 fogDarkMix 混入近黑中性底 #0A0A0B，压掉亮斑、保留封面色温
             const mixD = root.fogDarkMix
-            rr = rr * (1 - mixD) + 20 * mixD
-            gg = gg * (1 - mixD) + 19 * mixD
-            bb = bb * (1 - mixD) + 20 * mixD
+            rr = rr * (1 - mixD) + 10 * mixD
+            gg = gg * (1 - mixD) + 10 * mixD
+            bb = bb * (1 - mixD) + 11 * mixD
             return Qt.rgba(root.fogClamp(rr) / 255, root.fogClamp(gg) / 255, root.fogClamp(bb) / 255, 1)
         }
         const sat = root.fogSatLight
@@ -307,29 +349,63 @@ Item {
         return Qt.rgba(root.fogClamp(rr) / 255, root.fogClamp(gg) / 255, root.fogClamp(bb) / 255, 1)
     }
     // 1.2.4 性能收口：省电 / 减少动效时色雾不做 520ms 交叉淡化，取色结果直接落位；
-    // 页面失活或关闭专辑哑光变色时不再请求 Canvas 重新取色，回到前台后再补采一次。
+    // 页面失活或没有封面时不再请求 Canvas 重新取色，回到前台后再补采一次。
     function commitFogColors() {
         root.fogMainA = root.fogMainB
         root.fogSubA = root.fogSubB
         root.fogBaseA = root.fogBaseB
     }
     function requestFogSample() {
-        if (root.cover && root.matteTintOn && root.sceneActive)
-            coverSampler.requestPaint()
+        if (!root.cover) {
+            root.resetFogColors(false)
+            return
+        }
+        if (root.matteTintOn && root.sceneActive)
+            backdrop.requestSample()
+    }
+    // 无封面、封面加载失败或取色全透明时回到固定暖深灰底，不能把上一首的雾色留在页面上。
+    function resetFogColors(animate) {
+        root.fogMainB = style.playerFogTop
+        root.fogSubB = style.playerFogMid
+        root.fogBaseB = style.playerFogBase
+        if (animate === true && root.motionOn && !root.saverMode && root.sceneActive && root.cover) {
+            backdrop.fadeSwap()
+        } else {
+            backdrop.stopSwapAndReset()
+            root.commitFogColors()
+        }
     }
     // 4×4 网格 16 格取色：平均色作主色，离平均色最远的一格作次色（对比最强的那块），底色取主色压暗一档。
     function applyFogSample(data) {
         let n = 0
         let sr = 0, sg = 0, sb = 0
         const cells = []
+        // 实验版 E8 · 双色雾：8×8 采样，同时按下半区/上半区各算一次均值，
+        // 上半区驱动雾的主色、下半区驱动雾的底色 —— 封面自己的上下色差会延续到背景里。
+        let topN = 0, tr = 0, tg = 0, tb = 0
+        let botN = 0, br = 0, bg = 0, bb = 0
+        let idx = 0
         for (let i = 0; i + 3 < data.length; i += 4) {
+            const cellIndex = idx
+            idx += 1
             if (data[i + 3] < 160) continue
             const c = { r: data[i], g: data[i + 1], b: data[i + 2] }
             cells.push(c)
             sr += c.r; sg += c.g; sb += c.b; n += 1
+            if (cellIndex < 32) { tr += c.r; tg += c.g; tb += c.b; topN += 1 }
+            else { br += c.r; bg += c.g; bb += c.b; botN += 1 }
         }
-        if (n === 0) return
+        if (n === 0) {
+            root.resetFogColors(true)
+            return
+        }
         const ar = sr / n, ag = sg / n, ab = sb / n
+        const tR = topN > 0 ? tr / topN : ar
+        const tG = topN > 0 ? tg / topN : ag
+        const tB = topN > 0 ? tb / topN : ab
+        const bR = botN > 0 ? br / botN : ar
+        const bG = botN > 0 ? bg / botN : ag
+        const bB = botN > 0 ? bb / botN : ab
         let far = cells[0]
         let farD = -1
         for (let j = 0; j < cells.length; j++) {
@@ -337,22 +413,22 @@ Item {
             const d = (c.r - ar) * (c.r - ar) + (c.g - ag) * (c.g - ag) + (c.b - ab) * (c.b - ab)
             if (d > farD) { farD = d; far = c }
         }
-        root.fogMainB = root.fogTone(ar, ag, ab, root.dark)
-        root.fogSubB = root.fogTone(far.r, far.g, far.b, root.dark)
+        root.fogMainB = root.fogTone(tR, tG, tB, root.dark)
+        // 1.2.5 修订 · 原生不是随机亮斑雾：中段取整张封面均值压一档，底色取下半区均值再压深一档，
+        // 形成「顶部封面光晕 → 中段暖深灰 → 底部收暗」的连续层次。
+        const fogMidTone = root.fogTone(ar, ag, ab, root.dark)
+        const fogBaseTone = root.fogTone(bR, bG, bB, root.dark)
+        const fogMidK = root.dark ? 0.50 : 0.97
+        const fogBaseK = root.dark ? 0.55 : 0.92
+        root.fogSubB = Qt.rgba(fogMidTone.r * fogMidK, fogMidTone.g * fogMidK, fogMidTone.b * fogMidK, 1)
         // 同一格裸色留给「封面副色点缀」当点缀色源（不走雾的哑光曲线，否则提不亮）。
         root.coverAccentRaw = Qt.rgba(far.r / 255, far.g / 255, far.b / 255, 1)
-        if (root.dark)
-            // 1.2.4 修订：底色与主色同值（原来取封面 30%，深色下接近纯黑，是播放页底部发黑的主因）。
-            root.fogBaseB = root.fogTone(ar, ag, ab, true)
-        else
-            root.fogBaseB = root.fogTone(ar * 0.9 + 20, ag * 0.9 + 20, ab * 0.9 + 20, false)
+        root.fogBaseB = Qt.rgba(fogBaseTone.r * fogBaseK, fogBaseTone.g * fogBaseK, fogBaseTone.b * fogBaseK, 1)
         if (!root.motionOn || root.saverMode) {
-            if (fogSwap.running)
-                fogSwap.stop()
+            backdrop.stopSwapAndReset()
             root.commitFogColors()
-            fogLayerB.opacity = 0
-        } else if (!fogSwap.running) {
-            fogSwap.restart()
+        } else if (!backdrop.swapRunning) {
+            backdrop.fadeSwap()
         }
     }
     // 1.2.2：封面聚焦态（全屏放大封面，适合只盯着封面听歌）。
@@ -387,9 +463,9 @@ Item {
         const raw = root.snapshot ? root.snapshot.coverColor : ""
         const parsed = root.hmParseColor(raw, null)
         // 封面近黑/近白时取色没有意义，退回华为红，流光才不会变成灰带或惨白。
-        if (!parsed) return "#f04438"
+        if (!parsed) return "#e84026"
         const lum = 0.299 * parsed.r + 0.587 * parsed.g + 0.114 * parsed.b
-        if (lum < 0.06 || lum > 0.94) return "#f04438"
+        if (lum < 0.06 || lum > 0.94) return "#e84026"
         return Qt.rgba(parsed.r, parsed.g, parsed.b, 1)
     }
     // 1.2.3 · 华为音乐式封面氛围色：播放页底色/流光/顶部柔光由当前封面主色驱动，
@@ -397,13 +473,14 @@ Item {
     function hmSceneShade(accentMix, alpha) {
         const c = root.flowCoverColor
         const t = Math.max(0, Math.min(1, accentMix))
-        const dr = 0.070, dg = 0.064, db = 0.084
-        return Qt.rgba(dr + (c.r - dr) * t, dg + (c.g - dg) * t, db + (c.b - db) * t, alpha)
+        // 1.2.5 修订 · 深色底改为原生暖深灰 #2D2B2A（不再落到系统纯黑），无封面/关闭变色时也保持暖底。
+        const fb = style.playerSceneFallback
+        return Qt.rgba(fb.r + (c.r - fb.r) * t, fb.g + (c.g - fb.g) * t, fb.b + (c.b - fb.b) * t, alpha)
     }
-    // 1.2.3：专辑墙已移除，底色直接使用当前专辑主色生成的哑光三段渐变。
-    readonly property color sceneBaseTop: root.hmSceneShade(0.50, 1)
-    readonly property color sceneBaseMid: root.hmSceneShade(0.34, 1)
-    readonly property color sceneBaseBottom: root.hmSceneShade(0.18, 1)
+    // 1.2.5 · 专辑墙已移除，底色是暖深灰底 + 弱封面色温的三段渐变。
+    readonly property color sceneBaseTop: root.hmSceneShade(0.34, 1)
+    readonly property color sceneBaseMid: root.hmSceneShade(0.20, 1)
+    readonly property color sceneBaseBottom: root.hmSceneShade(0.08, 1)
     // 全局指针：全页只维护一份归一化坐标，供当前歌词玻璃高光与进度点光晕使用。
     property real pointerNX: 0
     property real pointerNY: 0
@@ -586,7 +663,7 @@ Item {
     readonly property var favorites: playerReady && player.favorites ? player.favorites : null
     readonly property bool favoriteFromHost: typeof root.snapshot.favorite === "boolean" || (root.favorites && typeof root.favorites.active === "boolean")
     readonly property bool favoriteOn: root.favoriteFromHost ? (root.snapshot.favorite === true || root.favorites.active === true) : root.favoriteLocal
-    readonly property string favoriteKey: playerReady ? (root.title + "|" + root.artist + "|" + root.album) : ""
+    readonly property string favoriteKey: playerReady ? (root.hostTrackSerial + "|" + root.title + "|" + root.artist + "|" + root.album) : ""
     onFavoriteKeyChanged: root.favoriteLocal = false
 
     readonly property real speedValue: typeof root.player.speed === "number" && isFinite(root.player.speed) ? root.player.speed : 1
@@ -612,6 +689,10 @@ Item {
         } catch (error) {}
     }
     Component.onCompleted: {
+        root.initPresentationScope()
+        // S5：首帧按当前尺寸同步落位并断开初始绑定，之后窗口尺寸变化统一走 48ms 防抖。
+        root.layoutTier = root.tierFor(root.viewW, root.viewH)
+        root.tierSettled = true
         root.captureRoute()
         // 这里必须直接用 root.cover 现算高清地址：不能再读派生属性（coverHd），
         // QML 派生绑定的求值时机和 onCoverChanged 不固定，切歌时会拿到上一首的地址，
@@ -629,6 +710,37 @@ Item {
         root.lyricLookLease = null
     }
 
+    // 1.2.5 · S2 接入宿主 0.1.18 呈现关闭通知 page.aboutToClose（ui.presentationClosing）：
+    // 播放页被收起/替换前同步收口浮层（不播 120ms 退场）并提交队列拖动草稿；旧宿主无此信号时由 ignoreUnknownSignals 忽略。
+    function settleBeforeClose() {
+        const queueItem = queueLoader.item
+        if (queueItem && typeof queueItem.commitPending === "function")
+            queueItem.commitPending()
+        const volumeItem = volumeLoader.item
+        if (volumeItem && typeof volumeItem.commitPending === "function")
+            volumeItem.commitPending()
+        queueCommandTimer.stop()
+        root.qualityOpen = false
+        root.volumePanelOpen = false
+        root.queuePanelOpen = false
+        root.coverFocus = false
+    }
+    Connections {
+        target: root.page
+        ignoreUnknownSignals: true
+        function onAboutToClose() { root.settleBeforeClose() }
+    }
+    // 1.2.5 · S2 当前曲目增量事件（playback.currentTrack / currentTrackChanged）：
+    // 只在换曲时递增序号，用于重置收藏乐观态；不读取未在文档展开的字段，旧宿主无此信号时序号恒为 0。
+    property int hostTrackSerial: 0
+    Connections {
+        target: root.playerReady ? root.player : null
+        ignoreUnknownSignals: true
+        function onCurrentTrackChanged() {
+            root.hostTrackSerial += 1
+        }
+    }
+
     // —— 宿主「设置 → 播放页 → 全局歌词颜色」——
     // 插件侧能拿到的是 settings 的 lyrics 域（需要 manifest 声明 hostSettings 能力），
     // 字段与宿主 LyricAppearance 完全同名；单独指定的颜色优先，跟随封面时取封面强调色，
@@ -639,7 +751,7 @@ Item {
     function lyricCacheFields(look) {
         const keys = ["textColor", "useCoverColor", "playedColor", "followCoverColor",
                       "unplayedTextColor", "unplayedUseCoverColor", "unplayedColor", "unplayedFollowCoverColor",
-                      "alignPosition", "hidePassedLines"];
+                      "alignPosition", "hidePassedLines", "enableScale", "enableSpring"];
         const out = {};
         for (let i = 0; i < keys.length; ++i) out[keys[i]] = look[keys[i]];
         return out;
@@ -697,7 +809,7 @@ Item {
     readonly property string lyricUnplayedCustom: root.lyricCustomColor(["unplayedTextColor", "unplayedColor"], "#33ffffff")
     readonly property color lyricPlayedColor: root.lyricFollowCoverColor
         ? root.lyricAccent
-        : (root.lyricPlayedCustom.length > 0 ? root.lyricPlayedCustom : (root.dark ? "#ffffff" : "#211d1e"))
+        : (root.lyricPlayedCustom.length > 0 ? root.lyricPlayedCustom : (root.dark ? "#ffffff" : "#1a1a1c"))
     readonly property color lyricUnplayedColor: root.lyricUnplayedFollowCover
         ? root.lyricAccent
         : (root.lyricUnplayedCustom.length > 0 ? root.lyricUnplayedCustom : (root.dark ? "#adffffff" : "#8c211d20"))
@@ -705,6 +817,9 @@ Item {
     // 和宿主皮肤设置的「歌词位置 / 隐藏已播放」是同一份值（lyrics 域）。
     readonly property real lyricAlign: (root.lyricLook && typeof root.lyricLook.alignPosition === "number") ? Math.max(0, Math.min(1, root.lyricLook.alignPosition)) : 0.30
     readonly property bool lyricHidePassed: root.lyricLook && root.lyricLook.hidePassedLines === true
+    // 1.2.5 · S3 跟随宿主「缩放律动 / 弹簧动画」（lyrics 域 enableScale / enableSpring，宿主默认均为 true；缓存缺键也按 true 兜底）。
+    readonly property bool lyricScaleOn: !(root.lyricLook && root.lyricLook.enableScale === false)
+    readonly property bool lyricSpringOn: !(root.lyricLook && root.lyricLook.enableSpring === false)
     // 宿主「歌词吸附」开关（0.1.15 设置的 lyrics 域只读字段）。首次读到之前按关闭处理，保持原始进度。
     readonly property bool lyricSnap: root.lyricLook && root.lyricLook.snapToLyric === true
     // 副行颜色是皮肤私有项（宿主 lyrics 域没有副行字段），存在插件自己的换肤设置里；
@@ -883,131 +998,29 @@ Item {
     }
 
     // 切歌交叉淡入 520ms：新色在 B 层淡入，落定后写回 A 层，B 层复位
-    SequentialAnimation {
-        id: fogSwap
-        NumberAnimation { target: fogLayerB; property: "opacity"; to: 1; duration: 520; easing.type: Easing.InOutQuad }
-        ScriptAction {
-            script: {
-                root.commitFogColors()
-                fogLayerB.opacity = 0
-            }
-        }
+    PlayerBackdrop {
+        id: backdrop
+        hostRoot: root
+        uiStyle: style
+        uiMotion: motion
     }
-    // 背景：当前封面主色驱动深色渐层 + 低分辨率封面柔焦氛围，切歌时颜色平滑过渡。
+    // 实验版 E10 · HarmonyOS NEXT 质感层：页面顶部边缘高光（rim light），一道中部亮、两端收的 2px 细光带；
+    // 纯渐变矩形，不发光、不拦输入，也不随播放呼吸（呼吸留给顶部品牌柔光，避免两层抢节奏）。
     Rectangle {
-        anchors.fill: parent
+        id: pageRimLight
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 2
         gradient: Gradient {
-            GradientStop {
-                position: 0
-                color: root.sceneBaseTop
-                Behavior on color { enabled: root.motionOn && !root.saverMode; ColorAnimation { duration: motion.page; easing.type: Easing.OutCubic } }
-            }
-            GradientStop {
-                position: 0.45
-                color: root.sceneBaseMid
-                Behavior on color { enabled: root.motionOn && !root.saverMode; ColorAnimation { duration: motion.page; easing.type: Easing.OutCubic } }
-            }
-            GradientStop {
-                position: 1
-                color: root.sceneBaseBottom
-                Behavior on color { enabled: root.motionOn && !root.saverMode; ColorAnimation { duration: motion.page; easing.type: Easing.OutCubic } }
-            }
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: "#00ffffff" }
+            GradientStop { position: 0.18; color: root.dark ? "#26ffffff" : "#40ffffff" }
+            GradientStop { position: 0.5; color: root.dark ? "#47ffffff" : "#66ffffff" }
+            GradientStop { position: 0.82; color: root.dark ? "#26ffffff" : "#40ffffff" }
+            GradientStop { position: 1.0; color: "#00ffffff" }
         }
-    }
-    // 1.2.3 纯净播放页 · 专辑哑光变色：只保留「跟随封面颜色的低饱和哑光底」，
-    // 不铺可辨认的全图、不叠流光/氛围灯。极低分辨率封面直接放大成柔和色块，
-    // 不跑实时模糊，得到一整片跟随封面的哑光色，和华为音乐播放页的背景逻辑一致；没有封面或关闭开关时回退为哑光深灰底。
-    Item {
-        id: fogBackdrop
-        anchors.fill: parent
-        clip: true
-        visible: root.cover && root.matteTintOn
-        opacity: root.cover && root.matteTintOn ? 1 : 0
-        Behavior on opacity { enabled: root.motionOn && !root.saverMode; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-
-        // 色雾 A：当前底色（主 60 / 次 30 / 底 10）
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: root.fogMainA }
-                GradientStop { position: 0.30; color: root.fogMainA }
-                GradientStop { position: 0.62; color: root.fogSubA }
-                GradientStop { position: 1.0; color: root.fogBaseA }
-            }
-        }
-        // 色雾 B：切歌时新色从上层 520ms 淡入，落定后写回 A 再复位
-        Rectangle {
-            id: fogLayerB
-            anchors.fill: parent
-            opacity: 0
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: root.fogMainB }
-                GradientStop { position: 0.30; color: root.fogMainB }
-                GradientStop { position: 0.62; color: root.fogSubB }
-                GradientStop { position: 1.0; color: root.fogBaseB }
-            }
-        }
-        // 蒙层：深色 fogVeilDark（40% 黑）/ 浅色 fogVeilLight（55% 白），把整片压成哑光
-        Rectangle {
-            anchors.fill: parent
-            color: root.dark ? Qt.rgba(0, 0, 0, root.fogVeilDark) : Qt.rgba(1, 1, 1, root.fogVeilLight)
-        }
-        // 1.2.4 修订：只保留顶部收黑接状态栏，底部压深归零（原来 70% 黑，下沿是一片黑）；
-        // 深色雾自身铺到窗口下沿，不再叠人为压暗。
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: root.dark ? "#8c000000" : "#66ffffff" }
-                GradientStop { position: 0.26; color: "#00000000" }
-                GradientStop { position: 1.0; color: "#00000000" }
-            }
-        }
-        // 4×4 网格取色：不占布局，只负责给上面的三层配色
-        Canvas {
-            id: coverSampler
-            width: 4
-            height: 4
-            visible: false
-            onPaint: {
-                if (!root.cover || !root.matteTintOn) return
-                var ctx = getContext("2d")
-                ctx.clearRect(0, 0, width, height)
-                ctx.drawImage(root.cover, 0, 0, width, height)
-                var data = null
-                try { data = ctx.getImageData(0, 0, width, height).data } catch (error) { data = null }
-                if (data) root.applyFogSample(data)
-            }
-            onImageLoaded: root.requestFogSample()
-        }
-        Connections {
-            target: root
-            function onCoverChanged() { root.requestFogSample() }
-            // 深/浅色切换后取色结果要重算：切色前采样写的 A 层已断开 dark 绑定，不重采会留着上一套雾色。
-            function onDarkChanged() { root.requestFogSample() }
-            function onMatteTintOnChanged() { root.requestFogSample() }
-            function onSceneActiveChanged() {
-                if (!root.sceneActive) {
-                    if (fogSwap.running) {
-                        fogSwap.stop()
-                        root.commitFogColors()
-                        fogLayerB.opacity = 0
-                    }
-                    return
-                }
-                root.requestFogSample()
-            }
-        }
-    }
-    // 0.1.17 · 背景遮罩：宿主只在主界面（ThemeBackground）自己铺 themeBackgroundShade，
-    // 播放页由插件自绘背景，不吃那一层，这里按同一套算法补一层。
-    // 播放页固定深色底（root.dark 恒为 true），所以遮罩恒为黑色叠加，
-    // 透明度 = 主题标准项 backgroundShade / 100，垫在内容层之下、背景层之上。
-    Rectangle {
-        objectName: "playerBackgroundShade"
-        anchors.fill: parent
-        color: "#000000"
-        opacity: Math.max(0, Math.min(85, Number(Theme.store && Theme.store.backgroundShade !== undefined ? Theme.store.backgroundShade : 0))) / 100
-        Behavior on opacity { enabled: root.motionOn && !root.saverMode; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
+        opacity: 0.85
     }
     // 左列：封面 → 歌名/收藏 → 歌手 → 进度 + 五键播控，全部按同一竖轴排布。
     Item {
@@ -1016,9 +1029,11 @@ Item {
         // 直接按 1.15 排会顶出屏幕（150% 缩放实测左右两侧各被裁掉一个键），这里按列宽回归缩放。
         readonly property real controlsScale: Math.max(0.62, Math.min(1.15, (colWidth + 26) / 360))
         readonly property real controlsPlayScale: 0.95
-        readonly property real side: root.wide
+        readonly property real side: root.layoutTier === 0
             ? Math.min(root.width * 0.315, root.height * 0.455, 520)
-            : Math.min(root.width * 0.68, root.height * 0.42, 420)
+            : (root.layoutTier === 1
+               ? Math.min(root.width * 0.29, root.height * 0.42, 400)
+               : Math.min(root.width * 0.68, root.height * 0.40, 420))
         readonly property real colWidth: Math.round(side * 1.09)
         readonly property real controlsBox: Math.round(46 + Math.max(72 * controlsScale * controlsPlayScale, 54 * controlsScale) + 10)
         // 1.2.4 版式节奏：竖轴间距按封面边长取比例，换窗口尺寸时节奏不散（原先是按 1.15 倍推死的 24 / 2 / 18）。
@@ -1027,10 +1042,10 @@ Item {
         readonly property real spacerControls: Math.round(Math.min(30, Math.max(14, side * 0.067)))
         readonly property real contentHeight: Math.round(side + spacerTop + 42 + spacerArtist + 22 + spacerControls + controlsBox)
 
-        // 窄窗（真小窗，如 100% 缩放下的 800×520）右半边没有歌词，列若继续贴左会显得整页偏废，
-        // 这里改为按页宽居中；宽窗仍按 10.5% 的左内距对齐歌词列。
-        x: root.wide ? Math.round(root.width * 0.105)
-            : Math.max(Math.round(root.width * 0.06), Math.round((root.width - colWidth) / 2))
+        // 批次 2（实验版 F）：宽松档保持 10.5% 左内距；均衡档收窄到 7%；极窄档整列水平居中。
+        x: root.layoutTier === 0 ? Math.round(root.width * 0.105)
+            : (root.layoutTier === 1 ? Math.max(Math.round(root.width * 0.07), 20)
+               : Math.max(Math.round(root.width * 0.06), Math.round((root.width - colWidth) / 2)))
         width: colWidth
         height: contentHeight
         y: Math.max(24, Math.round((root.height - contentHeight) / 2 - 6))
@@ -1218,15 +1233,49 @@ Item {
                         color: "white"
                     }
                 }
+                // 实验版 E10 · HarmonyOS NEXT 质感层：封面顶部镜面边缘高光（上沿 0 → 34% 渐隐），
+                // 悬停或按压时提亮一档，给大圆角封面加一层玻璃质感；不新增水波纹，避免卵石钮外圈漏边。
+                Rectangle {
+                    anchors.fill: parent
+                    radius: style.radiusCover
+                    antialiasing: true
+                    gradient: Gradient {
+                        GradientStop {
+                            position: 0.0
+                            // 实验版 E11 · 封面镜面高光吃「封面副色点缀」：开关开启时顶部高光改成封面色柔光，关着仍是纯白。
+                            color: root.coverAccentOn
+                                ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, root.coverPhysicsOn && (root.coverHoverAmount > 0.001 || root.coverPressAmount > 0.001) ? 0.40 : 0.28)
+                                : (root.coverPhysicsOn && (root.coverHoverAmount > 0.001 || root.coverPressAmount > 0.001) ? "#52ffffff" : "#38ffffff")
+                        }
+                        GradientStop { position: 0.14; color: root.coverAccentOn ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, 0.10) : "#14ffffff" }
+                        GradientStop { position: 0.34; color: root.coverAccentOn ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, 0.0) : "#00ffffff" }
+                        GradientStop { position: 1.0; color: root.coverAccentOn ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, 0.0) : "#00ffffff" }
+                    }
+                }
+                // 实验版 E12 · 双缘镜面：封面底部补一道与顶缘呼应的回光细边，默认只留很淡的一层，
+                // 悬停/按压时提亮；开启「封面副色点缀」后同样吃 detailAccent，与 E11 顶缘高光成套。
+                // 仅画底部 28% 渐变，不铺满整张封面，避免变成一条常亮光带。
+                Rectangle {
+                    anchors.fill: parent
+                    radius: style.radiusCover
+                    antialiasing: true
+                    gradient: Gradient {
+                        GradientStop { position: 0.72; color: "transparent" }
+                        GradientStop { position: 0.92; color: root.coverAccentOn ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, root.coverPhysicsOn && (root.coverHoverAmount > 0.001 || root.coverPressAmount > 0.001) ? 0.26 : 0.15) : (root.coverPhysicsOn && (root.coverHoverAmount > 0.001 || root.coverPressAmount > 0.001) ? "#22ffffff" : "#14ffffff") }
+                        GradientStop { position: 1.0; color: root.coverAccentOn ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, root.coverPhysicsOn && (root.coverHoverAmount > 0.001 || root.coverPressAmount > 0.001) ? 0.34 : 0.20) : (root.coverPhysicsOn && (root.coverHoverAmount > 0.001 || root.coverPressAmount > 0.001) ? "#30ffffff" : "#1cffffff") }
+                    }
+                }
                 // 1.2.3 纯净播放页：去掉封面顶部玻璃高光层；1.2.4 一并清掉已停用的指针扫光残留。
                 Rectangle {
                     anchors.fill: parent
                     radius: style.radiusCover
                     color: "transparent"
                     border.width: 1
-                    border.color: root.coverPhysicsOn && root.coverHoverAmount > 0.001
-                        ? Qt.rgba(1, 1, 1, 0.15 + 0.16 * root.coverHoverAmount)
-                        : "#26ffffff"
+                    border.color: root.coverAccentOn
+                        ? Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, root.coverPhysicsOn && root.coverHoverAmount > 0.001 ? 0.46 : 0.28)
+                        : (root.coverPhysicsOn && root.coverHoverAmount > 0.001
+                            ? Qt.rgba(1, 1, 1, 0.15 + 0.16 * root.coverHoverAmount)
+                            : "#26ffffff")
                 }
                 // 1.2.2：单击封面进入封面聚焦态（Esc / 再次点击任意位置退出）；放在徽章行之前，不拦截音质徽章点击。
                 MouseArea {
@@ -1377,7 +1426,9 @@ Item {
 
             Label {
                 id: titleLabel
+                // 歌名左缘对齐封面左缘（外栏比封面每侧宽出的偏移），进度条外探保持原设计不动
                 anchors.left: parent.left
+                anchors.leftMargin: coverStage.x
                 anchors.right: actionsRow.left
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
@@ -1397,9 +1448,9 @@ Item {
                 color: root.hasTrack && (titleHover.containsMouse || titleLabel.activeFocus) ? "#ffffff" : style.textStrong
                 // 1.2.2：字号先按「视觉等效」算（width/height 是压缩后的，乘回缩放比），
                 // hmFont 内部再除回缩放比，让 125%/150% 下的字大小与 100% 一致。
-                font: root.hmFont(root.wide
-                    ? Math.round(30 + root.width * root.hostScale * 0.002)
-                    : 24, Theme.semiboldWeight)
+                font: root.hmFont(root.layoutTier === 0
+                    ? Math.round(30 + root.viewW * 0.002)
+                    : (root.layoutTier === 1 ? Math.round(24 + root.viewW * 0.0015) : 24), Theme.semiboldWeight)
                 elide: Text.ElideRight
                 MouseArea {
                     id: titleHover
@@ -1443,6 +1494,9 @@ Item {
                         anchors.centerIn: parent
                         width: 21
                         height: 21
+                        // 实验版质感 2.0：音量图标按压微缩。
+                        scale: pageVolumeHover.pressed ? 0.9 : (pageVolumeHover.containsMouse ? 1.04 : 1)
+                        Behavior on scale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                         opacity: root.hasTrack ? (pageVolumeHover.containsMouse ? 1 : 0.78) : 0.3
                         source: Qt.resolvedUrl(root.playerVolume <= 1 ? "../assets/icon-volume-mute.svg" : root.playerVolume < 50 ? "../assets/icon-volume.svg" : "../assets/icon-volume-high.svg")
                     }
@@ -1486,6 +1540,9 @@ Item {
                         anchors.centerIn: parent
                         width: 19
                         height: 19
+                        // 实验版质感 2.0：换肤图标按压微缩。
+                        scale: pageSkinHover.pressed ? 0.9 : (pageSkinHover.containsMouse ? 1.04 : 1)
+                        Behavior on scale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                         name: "shirt"
                         color: style.textPrimary
                         opacity: pageSkinHover.containsMouse ? 1 : 0.8
@@ -1509,7 +1566,8 @@ Item {
                     width: 36
                     height: 36
                     y: 5
-                    scale: 1
+                    // 实验版质感 2.0：收藏按钮按压缩放回弹。
+                    scale: favoriteHover.pressed ? 0.92 : (favoriteHover.containsMouse ? 1.04 : 1)
                     activeFocusOnTab: root.hasTrack
                     Accessible.name: root.favoriteOn ? qsTr("取消收藏") : qsTr("收藏")
                     Accessible.role: Accessible.Button
@@ -1533,7 +1591,7 @@ Item {
                         width: 18
                         height: 18
                         name: root.favoriteOn ? "heart-filled" : "heart"
-                        color: root.favoriteOn ? (root.coverAccentOn ? root.coverAccent : style.accent) : style.textPrimary
+                        color: root.favoriteOn ? root.detailAccent : style.textPrimary
                         opacity: !root.hasTrack ? 0.3 : root.favoriteOn ? 1 : (favoriteHover.containsMouse ? 1 : 0.8)
                     }
                     MouseArea {
@@ -1559,6 +1617,9 @@ Item {
                     height: 26
                     y: (46 - height) / 2
                     radius: style.radiusPill
+                    // 实验版质感 2.0：倍速胶囊按压缩放回弹。
+                    scale: speedHover.pressed ? 0.95 : (speedHover.containsMouse ? 1.03 : 1)
+                    Behavior on scale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
                     color: speedHover.pressed ? ink.firm : ((speedHover.containsMouse || speedChip.activeFocus) ? ink.wellHot : ink.soft)
                     activeFocusOnTab: true
                     Accessible.name: qsTr("倍速 %1 倍").arg(root.speedValue.toFixed(1))
@@ -1597,9 +1658,10 @@ Item {
         Label {
             id: artistLabel
             anchors.left: parent.left
+            anchors.leftMargin: coverStage.x
             anchors.top: titleRow.bottom
             anchors.topMargin: leftCol.spacerArtist
-            width: Math.min(implicitWidth, parent.width)
+            width: Math.min(implicitWidth, parent.width - coverStage.x)
             text: root.artist
             transform: Translate { id: artistShift }
             activeFocusOnTab: titleRow.artistId.length > 0
@@ -1638,7 +1700,7 @@ Item {
             scaleFactor: leftCol.controlsScale
             playScale: leftCol.controlsPlayScale
             uiScale: root.hostScale
-            thumbAccent: root.coverAccentOn ? root.coverAccent : "#ffffff"
+            detailAccent: root.detailAccent
             player: root.player
             page: root.page
             snapToLyric: root.lyricSnap
@@ -1649,215 +1711,48 @@ Item {
 
     }
 
-    // 右列：纯歌词，无小标题、无分割线；常规模式左对齐。
-    Item {
+    PlayerLyricsColumn {
         id: lyricsCol
-        visible: root.wide
+        hostRoot: root
+        leftColumn: leftCol
+        page: root.page
+    }
+    // 批次 2（实验版 F）：极窄窗紧凑歌词带 —— 放不下双栏时不再让歌词完全消失，
+    // 复用 HuaweiLyrics 的当前行跟随，在封面列下方露出三行左右的小字歌词；
+    // 底部可用高度不足 104px 时自动隐藏，保证五键播控和进度条不被遮挡。
+    HuaweiLyrics {
+        id: narrowLyricsStrip
+        readonly property real bottomRoom: root.height - (leftCol.y + leftCol.height)
+        visible: root.layoutTier === 2 && !root.coverFocus && bottomRoom >= 104
         enabled: !root.coverFocus
-        opacity: root.coverFocus ? 0 : 1
-        readonly property real normalX: leftCol.x + leftCol.width + Math.round(root.width * 0.085)
-        readonly property real normalWidth: Math.max(0, root.width - normalX - Math.round(root.width * 0.12))
-        x: normalX
-        width: normalWidth
-        y: leftCol.y
-        height: Math.max(120, root.height - leftCol.y - 56)
-        // 5.9.3：歌词列顶与封面上沿对齐取 0 —— 之前留了 8px，第一句总是比封面低一口，
-        // 而歌词行的字就落在行顶（LyricLine 已经用 -paintPadding 抵掉了光晕留白），
-        // 所以 0 才是真正的“首句与封面齐平”。
-        HuaweiLyrics {
-            id: lyricsView
-            anchors.fill: parent
-            page: root.page
-            alignLeft: true
-            baseFont: root.hmFont(Math.round(Math.max(22,
-                root.height * root.hostScale * 0.030 * root.lyricScale)), root.lyricWeight, root.lyricLetterSpacing)
-            lineGap: typeof root.values.lyricGap === "number" ? root.values.lyricGap : 130
-            playedColor: root.lyricPlayedColor
-            unplayedColor: root.lyricUnplayedColor
-            alignPosition: root.lyricAlign
-            hidePassedLines: root.lyricHidePassed
-            secondaryOverride: root.lyricSecondaryOverride
-            secondaryOverrideFollowCover: root.lyricSecondaryFollowCover
-            sharedPosition: root.clockSampleValid ? root.clockSample : -1
-        }
+        width: Math.max(0, Math.min(Math.round(root.width * 0.86), Math.round(root.width - 32)))
+        height: 86
+        x: Math.round((root.width - width) / 2)
+        y: Math.round(leftCol.y + leftCol.height + 8)
+        page: root.page
+        alignLeft: false
+        baseFont: root.hmFont(Math.round(15 * Math.min(1.15, root.lyricScale)), root.lyricWeight, root.lyricLetterSpacing)
+        lineGap: 90
+        // 1.2.5 · S3：窄带也跟随宿主「缩放律动 / 弹簧动画」
+        currentScale: root.lyricScaleOn ? 1.12 : 1.0
+        springFollow: root.lyricSpringOn
+        playedColor: root.lyricPlayedColor
+        unplayedColor: root.lyricUnplayedColor
+        alignPosition: 0.32
+        // 窄带高 86，使用小渐隐区间保证当前行满亮度、相邻行柔和过渡
+        edgeFadeTop: 14
+        edgeFadeBottom: 20
+        hidePassedLines: false
+        secondaryOverride: root.lyricSecondaryOverride
+        secondaryOverrideFollowCover: root.lyricSecondaryFollowCover
+        sharedPosition: root.clockSampleValid ? root.clockSample : -1
     }
     // 1.2.2：封面聚焦态 —— 点击封面后放大居中，背景与其余内容退场，适合只盯着封面听歌。
-    Item {
+    PlayerCoverFocus {
         id: coverFocusLayer
-        anchors.fill: parent
-        z: 22
-        visible: opacity > 0.001
-        enabled: root.coverFocus
-        opacity: root.coverFocus ? 1 : 0
-        Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-        Rectangle {
-            anchors.fill: parent
-            color: "#b80a090e"
-        }
-        Image {
-            anchors.centerIn: parent
-            width: Math.min(root.width, root.height) * 1.32
-            height: width
-            source: "../assets/glow-red.png"
-            fillMode: Image.PreserveAspectFit
-            smooth: true
-            visible: false
-            opacity: 0
-        }
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.ArrowCursor
-            onClicked: root.setCoverFocus(false)
-        }
-        Item {
-            id: coverFocusStage
-            readonly property real cardSize: Math.min(root.width * 0.50, root.height * 0.66, 560)
-            readonly property real cardRadius: style.radiusDialog
-            anchors.centerIn: parent
-            anchors.verticalCenterOffset: -36
-            width: cardSize
-            height: cardSize
-            // 预烘焙柔影 + 很近的红色余晖，让聚焦封面浮在暗场之上。
-            Image {
-                anchors.centerIn: parent
-                anchors.verticalCenterOffset: 24
-                width: parent.width * 1.32
-                height: width
-                source: "../assets/cover-shadow.png"
-                smooth: true
-                sourceSize.width: 256
-                sourceSize.height: 256
-                opacity: 0.72
-            }
-            Item {
-                id: focusCard
-                width: parent.width
-                height: parent.height
-                scale: root.coverFocus ? 1 : 0.94
-                x: root.lightSceneOn ? root.pointerNX * 8 : 0
-                y: root.lightSceneOn ? root.pointerNY * 5 : 0
-                Behavior on scale { enabled: root.motionOn; NumberAnimation { duration: motion.page; easing.type: Easing.OutQuint } }
-                Behavior on x { enabled: root.motionOn; NumberAnimation { duration: motion.page; easing.type: Easing.OutQuint } }
-                Behavior on y { enabled: root.motionOn; NumberAnimation { duration: motion.page; easing.type: Easing.OutQuint } }
-                Item {
-                    id: focusCoverClip
-                    anchors.fill: parent
-                    layer.enabled: root.coverFocus && root.renderActive
-                    layer.effect: MultiEffect {
-                        maskEnabled: true
-                        maskThresholdMin: 0.5
-                        maskSpreadAtMin: 1
-                        autoPaddingEnabled: false
-                        maskSource: focusMask
-                    }
-                    Image {
-                        anchors.fill: parent
-                        source: root.cover ? root.hmHdCover(root.cover, 1500) : ""
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        smooth: true
-                        cache: true
-                        sourceSize.width: 1400
-                        sourceSize.height: 1400
-                    }
-                    Loader {
-                        id: focusDynamicLoader
-                        anchors.fill: parent
-                        active: root.coverFocus && !root.saverMode && root.sceneActive
-                        opacity: active && item && item.ready ? 1 : 0
-                        Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
-                        sourceComponent: EchoPluginDynamicCover {
-                            anchors.fill: parent
-                            view: root.page
-                            radius: style.radiusDialog
-                        }
-                    }
-                }
-                Item {
-                    id: focusMask
-                    anchors.fill: parent
-                    visible: false
-                    layer.enabled: root.coverFocus && root.renderActive
-                    layer.smooth: true
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: coverFocusStage.cardRadius
-                        color: "white"
-                    }
-                }
-                // 1.2.3 纯净播放页：聚焦态去掉玻璃高光、扫光与描边，只保留封面与文字。
-                Rectangle {
-                    anchors.fill: parent
-                    radius: coverFocusStage.cardRadius
-                    visible: false
-                    opacity: 0
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: "#30ffffff" }
-                        GradientStop { position: 0.2; color: "#0effffff" }
-                        GradientStop { position: 0.5; color: "#00ffffff" }
-                    }
-                }
-                Rectangle {
-                    id: focusGlint
-                    anchors.fill: parent
-                    radius: coverFocusStage.cardRadius
-                    visible: false
-                    opacity: 0
-                    readonly property real gp: 0.5 + root.pointerNX * 0.30
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: "#00ffffff" }
-                        GradientStop { position: Math.max(0, focusGlint.gp - 0.16); color: "#00ffffff" }
-                        GradientStop { position: focusGlint.gp; color: "#38ffffff" }
-                        GradientStop { position: Math.min(1, focusGlint.gp + 0.16); color: "#00ffffff" }
-                        GradientStop { position: 1; color: "#00ffffff" }
-                    }
-                }
-                Rectangle {
-                    anchors.fill: parent
-                    radius: coverFocusStage.cardRadius
-                    visible: false
-                    color: "transparent"
-                    border.width: 0
-                    border.color: "transparent"
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.setCoverFocus(false)
-                }
-            }
-            Column {
-                anchors.top: focusCard.bottom
-                anchors.topMargin: 26
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(parent.width + 120, root.width - 96)
-                spacing: 6
-                Label {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.title
-                    color: style.textStrong
-                    font: root.hmFont(Math.round(Math.max(22, root.height * root.hostScale * 0.030)), Theme.semiboldWeight)
-                    elide: Text.ElideRight
-                }
-                Label {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.artist
-                    color: style.textSecondary
-                    font: root.hmFont(15, Theme.regularWeight)
-                    elide: Text.ElideRight
-                }
-                Label {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("点击任意位置或按 Esc 退出聚焦")
-                    color: style.textFaint
-                    font: root.hmFont(12, Theme.regularWeight)
-                }
-            }
-        }
+        hostRoot: root
+        uiStyle: style
+        uiMotion: motion
     }
 
     // 键盘：播放控制全部交给宿主「设置 → 快捷键」统一处理（本地/全局、改键、冲突检测、屏蔽默认按键）。
@@ -1901,184 +1796,15 @@ Item {
         onClicked: root.setQualityOpen(false)
     }
 
-    Item {
+    PlayerQualityPopup {
         id: qualityPopup
-        visible: root.qualityOpen || qualityPopup.opacity > 0.01
-        enabled: root.qualityOpen
-        z: 31
-        width: 228
-        height: qualityColumn.implicitHeight + 16
-        // mapToItem 本身不会触发绑定重算，这里显式声明几何依赖，弹层才能跟着封面浮动实时对齐。
-        readonly property var badgeAnchor: {
-            void qualityBadge.width; void qualityBadge.height
-            void badgeRow.x; void badgeRow.y
-            void coverFrame.x; void coverFrame.y; void coverFrame.floatAmt
-            void coverStage.x; void coverStage.y; void coverStage.width; void coverStage.height
-            return qualityBadge.mapToItem(root, qualityBadge.width / 2, 0)
-        }
-        readonly property bool openedAbove: badgeAnchor.y >= root.height - (badgeAnchor.y + qualityBadge.height)
-        x: Math.max(8, Math.min(root.width - width - 8, badgeAnchor.x - width / 2))
-        y: openedAbove ? Math.max(8, Math.min(root.height - height - 8, badgeAnchor.y - height - 10))
-                       : Math.max(8, Math.min(root.height - height - 8, badgeAnchor.y + qualityBadge.height + 10))
-        opacity: root.qualityOpen ? 1 : 0
-        scale: root.qualityOpen ? 1 : 0.94
-        transformOrigin: openedAbove ? Item.Bottom : Item.Top
-        Behavior on opacity { enabled: root.motionOn; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
-        Behavior on scale { enabled: root.motionOn; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
-        // 与播放页音量面板同款浮层：宿主 EchoFloatingSurface + Theme.floating 实色膜，
-        // 浅色 #fbfafb / 深色 #1e1d1f，描边与外侧投影都跟随宿主外观。
-        EchoFloatingSurface {
-            objectName: "huaweiQualitySurface"
-            anchors.fill: parent
-            radius: Theme.popoverRadius
-            color: Theme.floating.elevated
-            frostedEnabled: false
-        }
-        Rectangle {
-            objectName: "huaweiQualitySurfaceFill"
-            anchors.fill: parent
-            radius: Theme.popoverRadius
-            color: Theme.floating.elevated
-            border.width: 1
-            border.color: Theme.floating.surfaceOutline
-            antialiasing: true
-        }
-        ColumnLayout {
-            id: qualityColumn
-            anchors.fill: parent
-            anchors.leftMargin: 6
-            anchors.rightMargin: 6
-            anchors.topMargin: 8
-            anchors.bottomMargin: 8
-            spacing: 1
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: 10
-                Layout.rightMargin: 10
-                Layout.bottomMargin: 2
-                spacing: 1
-                Label {
-                    text: qsTr("音质选择")
-                    color: root.qualityColors.text
-                    font: root.hmFont(13, Theme.boldWeight)
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: root.snapshot.loading ? qsTr("正在切换音质…") : (root.snapshot.sourceNotice || qsTr("播放音质"))
-                    color: root.qualityColors.secondaryText
-                    elide: Text.ElideRight
-                    font: root.hmFont(11, Theme.regularWeight)
-                }
-            }
-            Repeater {
-                model: root.qualityOptions
-                delegate: Rectangle {
-                    id: qualityRow
-                    required property var modelData
-                    readonly property bool selected: root.quality === modelData.value || (root.snapshot.sourceKind === "cloud" && modelData.value === "cloud")
-                    activeFocusOnTab: true
-                    Accessible.name: (modelData.label || modelData.tag || "") + (selected ? qsTr("，当前音质") : "")
-                    Accessible.role: Accessible.Button
-                    Accessible.onPressAction: root.applyQuality(qualityRow.modelData.value)
-                    Keys.onPressed: function (event) {
-                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                            event.accepted = true
-                            root.applyQuality(qualityRow.modelData.value)
-                        } else if (event.key === Qt.Key_Escape) {
-                            event.accepted = true
-                            root.setQualityOpen(false)
-                        }
-                    }
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 40
-                    radius: style.radiusControl
-                    border.width: qualityRow.activeFocus ? 1.5 : 0
-                    border.color: root.qualityColors.accent
-                    color: rowHover.pressed ? root.qualityColors.neutralPressed
-                           : (rowHover.containsMouse ? root.qualityColors.hover
-                              : (selected ? root.qualityColors.selected : "transparent"))
-                    scale: rowHover.pressed ? 0.985 : 1
-                    Behavior on color { enabled: root.motionOn && !root.saverMode; ColorAnimation { duration: motion.fast } }
-                    Behavior on scale { enabled: root.motionOn; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 8
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            Layout.alignment: Qt.AlignVCenter
-                            spacing: 0
-                            Label {
-                                Layout.fillWidth: true
-                                text: qualityRow.modelData.label
-                                color: qualityRow.selected ? root.qualityColors.accentText : root.qualityColors.text
-                                elide: Text.ElideRight
-                                font: root.hmFont(14, qualityRow.selected ? Theme.semiboldWeight : Theme.regularWeight)
-                                Behavior on color { enabled: root.motionOn && !root.saverMode; ColorAnimation { duration: motion.fast } }
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: qualityRow.modelData.detail || " "
-                                color: root.qualityColors.secondaryText
-                                elide: Text.ElideRight
-                                font: root.hmFont(11, Theme.regularWeight)
-                            }
-                        }
-                        Rectangle {
-                            id: qualityTagPill
-                            // 音质品牌色在深色底上直接使用；浅色底与宿主正文色混合压深，保证小字号可读。
-                            readonly property color rawAccent: qualityRow.modelData.color || root.qualityColors.accent
-                            readonly property color accent: {
-                                if (Theme.dark) return qualityTagPill.rawAccent
-                                const t = root.qualityColors.text
-                                return Qt.rgba(qualityTagPill.rawAccent.r * 0.5 + t.r * 0.5,
-                                               qualityTagPill.rawAccent.g * 0.5 + t.g * 0.5,
-                                               qualityTagPill.rawAccent.b * 0.5 + t.b * 0.5, 1)
-                            }
-                            Layout.fillWidth: false
-                            Layout.alignment: Qt.AlignVCenter
-                            implicitWidth: qualityTagText.implicitWidth + 14
-                            implicitHeight: 20
-                            radius: style.radiusTag
-                            color: Qt.rgba(accent.r, accent.g, accent.b, Theme.dark ? 0.14 : 0.10)
-                            border.width: 1
-                            border.color: Qt.rgba(accent.r, accent.g, accent.b, Theme.dark ? 0.55 : 0.40)
-                            Label {
-                                id: qualityTagText
-                                anchors.centerIn: parent
-                                text: qualityRow.modelData.tag || ""
-                                color: qualityTagPill.accent
-                                font: root.hmFont(10, Theme.boldWeight, 0.4)
-                            }
-                        }
-                        Item {
-                            Layout.preferredWidth: 14
-                            Layout.preferredHeight: 14
-                            Layout.alignment: Qt.AlignVCenter
-                            opacity: qualityRow.selected ? 1 : 0
-                            Behavior on opacity { enabled: root.motionOn && !root.saverMode; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
-                            EchoIcon {
-                                anchors.centerIn: parent
-                                width: 14
-                                height: 14
-                                name: "check"
-                                color: root.qualityColors.accentText
-                            }
-                        }
-                    }
-                    MouseArea {
-                        id: rowHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: qualityRow.forceActiveFocus()
-                        onClicked: root.applyQuality(qualityRow.modelData.value)
-                    }
-                }
-            }
-        }
+        hostRoot: root
+        uiStyle: style
+        uiMotion: motion
+        qualityBadgeItem: qualityBadge
+        badgeRowItem: badgeRow
+        coverFrameItem: coverFrame
+        coverStageItem: coverStage
     }
     Item {
         id: panelLayer
@@ -2136,20 +1862,20 @@ Item {
             anchors.topMargin: Math.min(96, Math.max(12, Math.round((root.height - height) / 2)))
             width: Math.min(440, Math.max(300, root.width * 0.42))
             height: Math.min(560, Math.max(240, root.height - 128))
-            sourceComponent: Component {
-                QueuePanel {
-                    player: root.player
-                    playlist: root.plugin && root.plugin.playlist ? root.plugin.playlist : null
-                    plugin: root.plugin
-                    width: queueLoader.width
-                    height: queueLoader.height
-                    glass: false
-                    onClosed: {
-                        root.queuePanelOpen = false
-                        root.focusKeyboard()
-                    }
-                    onSearchFocusReleased: root.focusKeyboard()
-                }
+            // 1.2.5 · 回退队列只在宿主原生队列命令失败时按需加载，播放页不再常驻编译 85 KB 面板。
+            source: "QueuePanel.qml"
+            onLoaded: {
+                item.player = Qt.binding(function () { return root.player })
+                item.playlist = Qt.binding(function () {
+                    return root.plugin && root.plugin.playlist ? root.plugin.playlist : null
+                })
+                item.plugin = Qt.binding(function () { return root.plugin })
+                item.glass = false
+                item.closed.connect(function () {
+                    root.queuePanelOpen = false
+                    root.focusKeyboard()
+                })
+                item.searchFocusReleased.connect(function () { root.focusKeyboard() })
             }
         }
     }

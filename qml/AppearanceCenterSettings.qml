@@ -15,7 +15,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: 14
-        color: wrap.plugin && wrap.plugin.dark === true ? "#1e1d1f" : "#f5f3f4"
+        color: wrap.plugin && wrap.plugin.dark === true ? "#191a1c" : "#ffffff"
     }
     AppearanceCenter {
         id: center

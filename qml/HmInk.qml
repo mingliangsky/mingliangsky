@@ -18,5 +18,5 @@ Item {
     readonly property color firm: "#2bffffff"
     readonly property color well: "#10ffffff"
     readonly property color wellHot: "#26ffffff"
-    readonly property color rowOn: "#1ff04438"
+    readonly property color rowOn: "#1fe84026"
 }

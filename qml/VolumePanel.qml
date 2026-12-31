@@ -110,6 +110,13 @@ Item {
         onTriggered: if (root.dragging) root.applyVolume(root.dragValue)
     }
 
+    // 1.2.5 · S2 宿主 aboutToClose 前提交拖动草稿：节流窗口里还没送出的最后音量立即补发。
+    function commitPending() {
+        if (!root.dragging) return
+        root.dragging = false
+        sendTimer.stop()
+        root.queueVolume(root.dragValue, true)
+    }
     function applyVolume(value) {
         const v = Math.round(Math.max(0, Math.min(root.maximumVolume, value)))
         root.lastSendAt = Date.now()

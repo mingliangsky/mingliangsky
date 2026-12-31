@@ -9,7 +9,7 @@ Item {
     HmStyle { id: style; dark: root.dark }
     HmMotion { id: motion }
     property bool dark: true
-    property color fg: root.dark ? style.textPrimary : "#211d20"
+    property color fg: root.dark ? style.textPrimary : style.palTextOnPage
     property int size: 30
     signal clicked()
     implicitWidth: root.size

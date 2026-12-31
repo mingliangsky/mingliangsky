@@ -10,8 +10,8 @@ Item {
     property string label: qsTr("恢复本页默认")
     property bool hostPanel: false
     property bool dark: false
-    property color subColor: "#746d72"
-    property color accentColor: "#f04438"
+    property color subColor: "#66696c"
+    property color accentColor: "#e84026"
     property int motionFast: 140
     property var fontFn: null
     signal reset()

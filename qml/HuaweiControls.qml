@@ -117,8 +117,8 @@ Item {
     }
 
     readonly property real playSize: 72 * scaleFactor * playScale
-    // 由播放页传入的「滑块光晕点缀色」：开关关着时保持原来的白色光晕。
-    property color thumbAccent: "#ffffff"
+    // 由播放页传入的「细节点缀色」：封面副色点缀开关关着时等于华为红 accent。
+    property color detailAccent: "#e84026"
     readonly property real transportBox: 54 * scaleFactor
     readonly property real smallBox: 44 * scaleFactor
     readonly property real transportGlyphW: 32 * scaleFactor
@@ -499,10 +499,11 @@ Item {
             radius: height / 2
             visible: !root.live && width > 0
             // 已播段加极淡的柔光渐变：起点略沉、靠近白点处提亮，悬停时整体再提一档。
+            // 1.2.5 · S1 补齐（E2 沉红进度条并入正式版）：已播段用沉一档的华为红（不再往浅红/亮红提），悬停只微提，避免抢过封面
             gradient: Gradient {
-                GradientStop { position: 0.0; color: seek.hot ? "#e0d9d9" : "#c9c1c1" }
-                GradientStop { position: 0.72; color: seek.hot ? "#ffffff" : "#f0eaea" }
-                GradientStop { position: 1.0; color: "#ffffff" }
+                GradientStop { position: 0.0; color: seek.hot ? "#96271f" : "#8a241d" }
+                GradientStop { position: 0.72; color: seek.hot ? "#c33a30" : "#b5322a" }
+                GradientStop { position: 1.0; color: seek.hot ? "#d4493c" : "#c44437" }
             }
             // 定位/缓冲时轻微呼吸，提示宿主正在处理这次跳转。
             opacity: root.busy ? 0.62 : 1
@@ -523,7 +524,8 @@ Item {
                 width: parent.width + (seekMouse.pressed ? 14 : 12)
                 height: width
                 radius: width / 2
-                color: Qt.rgba(root.thumbAccent.r, root.thumbAccent.g, root.thumbAccent.b, 0.18)
+                // 1.2.5 · S1 补齐（E9 副色滑块光晕）：滑块光晕跟「细节点缀色」走（默认仍是华为红 20%）。
+                color: Qt.rgba(root.detailAccent.r, root.detailAccent.g, root.detailAccent.b, 0.20)
                 // 悬停时给一圈很淡的光晕，按住时加重，代替原先只有按下才出现的突然一亮；
                 // 1.2.2：光晕强弱跟随全页统一的沉浸光感强度。
                 opacity: seekMouse.pressed ? 1 : (seekMouse.containsMouse ? 0.5 : 0)
@@ -536,7 +538,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             y: 0
             text: qsTr("● 直播中")
-            color: style.accent
+            color: style.accentText
             font: root.hmFont(12, Theme.mediumWeight)
         }
         Label {
@@ -798,7 +800,8 @@ Item {
                 Item {
                     id: playGlyphStack
                     anchors.fill: parent
-                    // 1.2.4 · 卵石按压回弹（实验版 E9 验证）：按下 0.93、松手用 OutBack 弹回，hover 收到 1.03。
+                    // 实验版 E9 · M9 卵石按压回弹：移动高光在实心 SVG 卵石上会从边缘漏出一圈，改做手感——
+                    // 按下压到 0.93，松手用 OutBack 弹回；hover 只到 1.03，比原来那只 1.04 收一点。
                     scale: playHover.pressed ? 0.93 : ((playHover.containsMouse || playButton.activeFocus) ? 1.03 : 1)
                     Behavior on scale { enabled: playButton.motionOn; NumberAnimation { duration: playHover.pressed ? motion.fast : motion.base; easing.type: playHover.pressed ? Easing.OutCubic : Easing.OutBack; easing.overshoot: 1.6 } }
                     IconGlyph {

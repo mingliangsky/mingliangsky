@@ -5,7 +5,7 @@ import EchoMusic.Theme
 
 Item {
     id: root
-    HmStyle { id: style }
+    HmStyle { id: style; dark: root.plugin && root.plugin.dark === true }
     // HarmonyOS Sans SC 是系统已安装字体，直接按字族名取用，不再随包携带 20MB 字体文件。
     function hmFont(pixelSize, weight) {
         return style.hmFont(pixelSize, weight)
@@ -47,7 +47,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 1
             Text { text: "EchoMusic"; color: Theme.colors.text; font: root.hmFont(17, Theme.semiboldWeight) }
-            Text { text: "Next"; color: Theme.accent; font: root.hmFont(17, Theme.semiboldWeight) }
+            Text { text: "Next"; color: style.accentText; font: root.hmFont(17, Theme.semiboldWeight) }
         }
     }
 }

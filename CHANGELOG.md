@@ -1,16 +1,187 @@
+## 1.2.5 · S4 合入正式版：极端封面已唱歌词对比度（2026-12-31）
+
+- 用户实机看实验版后确认效果，正式版同步把 `PlayerSkin.qml` 的封面雾亮度上限 `fogLumCapDark` 从 `0.59` 下调到 `0.46`（饱和度 0.62、混入近黑 12%、中段×0.50、底色×0.55 均不变），压低纯白/荧光绿/荧光青等极端亮色封面的暖雾底亮度，让宿主当前高亮绿字 `#31cfa1` 在雾副底/底色上的 WCAG 对比度从最低 3.44:1 提升到 4.68:1（24 组极端封面全部达到 4.5:1，未唱白字最低 9.29:1）。
+- 仅极端亮色封面背景会变暗一档，常见中暗封面不受亮度上限影响；两版 `qml/PlayerSkin.qml` 重新逐字节同源，差异白名单回归 `CHANGELOG.md` 与 `qml/HmStyle.qml`。
+- 验证：`fog-extreme-compare.mjs` 两版均 24/24 通过；`check.ps1` 同步更新背景参数断言与六文件同源断言。
+
+## 1.2.5 · 第 2 批可选项补齐：沙盒剩余视觉 / 导入预览与回滚 / 可见性与部件重建协议（2026-12-31）
+
+- **S1 实验版沙盒剩余候选并入正式版**：`PlayerSkin.qml` 合入 E11/E12 封面双缘镜面高光与回光、描边/收藏心/滑块光晕统一走 `detailAccent`（封面副色点缀开启时随封面副色，关闭时即华为红）；`HuaweiControls.qml` 合入 E2 沉红进度条（已播段 `#8A241D → #B5322A → #C44437`，悬停微提，轨道半透明白 `#30FFFFFF / #4DFFFFFF`）、`thumbAccent` 改名 `detailAccent`、滑块光晕默认 20% 华为红；`HmStyle.qml` 合入一套大圆角（弹窗 22 / 浮层 24 / 卡片 16 / 大卡片 30 / 页签 20 / 封面 26 / 条 12 / 控件 11 / 气泡 14）。正式版保留克制玻璃参数（0.13/0.08/0.05、亮边 0.18、高光 0.06），实验版仍为加强版（0.20/0.12/0.07、0.42、0.14）。
+- **S5 / A3 预设文本码导入预览 + 回滚快照**：`AppearanceCenter.qml` 解析 HM1 文本码后不再直接写入，先生成 `presetPendingImport` 与预览文案（预设名、槽位 n → n+1 / 6、相对当前设置会改动的字段清单，不自动应用）；新增 `confirmImportPresetCode()` / `cancelImportPreview()` / `clearImportPreview()`，编辑输入框自动清掉旧预览；确认导入前深拷贝当前预设列表到 `presetImportRollback`，成功后显示「回滚本次导入」按钮，一键恢复到导入前列表（再次导入覆盖旧快照，回滚或离开释放）。`AppearanceThemePage.qml` 增加导入预览卡（确认导入 / 取消）与回滚条；不改预设字段清洗与 6 个上限，不新增权限。
+- **S2 剩余接口补齐（运行时探测，不改 requires.features，保持 >= 0.1.17 可装）**：`PlayerSkin.qml` 用 `Qt.createQmlObject` 动态创建 `PresentationScope`（0.1.18 `ui.presentationVisibility`）并读取 `presented`，接入 `sceneActive / clockActive`（首次可见前安全回退为可见，旧宿主无此类型时创建失败并回退）；`entry.mjs` 在 mini.panel 氛围底挂好后用 `ui.parts.observe`（0.1.18 `ui.parts.changes`）监听重建事件，`added` 且租约失效时自动重新挂回，主题切走/停用时释放监听。
+- **manifest 修复**：两版 `manifest.json` 原先把 changelog 的换行直接写成了未转义控制字符（PowerShell ConvertFrom-Json 容忍但严格 JSON 解析失败），本次重新序列化为合法 JSON，并更新进度条/圆角/协议 changelog 文案。
+- **文档**：两版 `README.md` 更新播放页质感与实验版质感说明，预设条目补文本码导入预览与回滚；`manifest.json` changelog 增加导入预览条目。
+- **check.ps1**：更新 S1 隔离断言为正式版已合入 E11/E12、E2、detailAccent 与大圆角；新增 A3 导入预览/回滚、S2 可见性/部件重建断言；两版差异白名单收窄为 `CHANGELOG.md` 与 `qml/HmStyle.qml`。
+
+## 1.2.5 · 第 2 批 S2/S3/S5：宿主事件协议、歌词动画跟随与断点防抖（2026-12-31）
+
+- **S2 宿主 0.1.18 事件协议（运行时探测，不改 requires.features，保持 >= 0.1.17 可装）**：`PlayerSkin.qml` 以 `Connections { ignoreUnknownSignals: true }` 接入 `page.aboutToClose`（`ui.presentationClosing`）：播放页被收起/替换前同步调用 `settleBeforeClose()`，立即收口音质气泡 / 音量 / 队列 / 封面聚焦（不播 120ms 退场），调用 `QueuePanel.commitPending()` 提交拖动排序草稿并停掉 `queueCommandTimer`；`VolumePanel.commitPending()` 在节流窗口内补发最后一档音量。另接 `player.currentTrackChanged`（`playback.currentTrack`）：每次换曲递增 `hostTrackSerial`，并入 `favoriteKey` 以重置收藏乐观态，不读取文档未展开的字段；旧宿主无信号时序号恒为 0、行为不变。
+- **S3 歌词跟随宿主开关**：`PlayerSkin.qml` 的 `lyricCacheFields` 新增缓存 `enableScale` / `enableSpring`，并派生 `lyricScaleOn` / `lyricSpringOn`（宿主默认均 true，缓存缺键同按 true 兜底）。`enableScale=false` 时当前行不放大：主歌词列 `currentScale` 由写死 1.15 改为 `hostRoot.lyricScaleOn ? 1.15 : 1.0`，极窄紧凑歌词带同步 `1.12 : 1.0`（仍保留字重与亮度强调，固定行槽按新字号等比收敛）；`enableSpring=true` 时 `HuaweiLyrics` 换行滚动走弹簧手感的长尾缓收束（`NumberAnimation` 620ms / `OutCubic`，无过冲），关闭时走 240ms `OutQuart` 快出缓收；窄带同样透传 `springFollow`。修复记录：首版误给 `SpringAnimation` 写不存在的 `enabled` 属性导致播放器加载失败；改用 `SpringAnimation` 后因 Behavior 直接驱动 Flickable.contentY 在 Qt 6 下数值发散、歌词列整列空白，最终改为时间曲线 `NumberAnimation` 并加入断言禁止再写 `SpringAnimation`。
+- **S5 断点防抖**：`layoutTier` 改为 `tierFor(viewW, viewH)` + `tierDebounce`（48ms）；拖动窗口穿过 1200 / 1000 临界值时不再来回切换三档布局，停稳后一次落位；初始值仍同步求值，首帧不闪窄版。
+- **文档**：两版 `manifest.json` changelog 补一条；两版 `README.md` 歌词段补「歌词动画跟随」条目（两版字节同源）。
+- **check.ps1**：D/F 阈值断言改用 `tierFor` 的 `w >= 1200 && h >= 600`；方案 B 断言更新为绑定表达式并校验 `springFollow`；新增 S2/S3/S5 断言（两版同源文件逐个 token 校验）。
+- **未做/待定**：`ui.parts.changes` 与 `ui.presentationVisibility` 暂无插件侧明确消费场景，未接入；未新增权限、未改 `requires.features` / 版本号 / 插件简介；未发布市场、未推 GitHub。
+
+## 1.2.5 · S1 择优合入：页面顶缘 2px 高光带 + 播放页图标按压微缩（2026-12-31）
+
+- **背景**：第 2 批 S1 实验版沙盒并排对比图圈选结果（用户选 ① + ③）：① E10 页面顶缘 2px 高光带、③ 播放页图标按压微缩进正式版；② 封面双缘镜面、④ E2 沉红进度条、⑤ 滑块光晕、⑥ 大圆角一套、⑦ 浮层磨砂加强暂留实验版沙盒。
+- **改动（`formal/qml/PlayerSkin.qml`）**：
+  - ① `pageRimLight`：2px 顶缘横向渐变条，深色 0 → 白 15% → 白 28% → 白 15% → 0，整层 `opacity: 0.85`；纯渐变矩形，不发光、不拦输入、不随播放呼吸。
+  - ③ 按压微缩：音量 `0.90`、换肤 `0.90`（悬停 1.04）、收藏 `0.92`（悬停 1.04）、倍速 `0.95`（悬停 1.03）；音量 / 换肤 / 倍速用 `motion.fast` OutCubic 并受 `root.motionOn` 门控，收藏沿用原有 `Behavior on scale`（`motion.base`）；播放键卵石 0.93 + OutBack 回弹两版同源未动。
+- **文档**：两版 `manifest.json` changelog 的【播放页】补一条「播放页新增顶缘 2px 高光带与音量/换肤/收藏/倍速按压微缩反馈」；README 实验版质感段补两版共有说明（两版字节同源）。
+- **check.ps1**：D/F 隔离断言更新（正式版允许 `pageRimLight` 与按压微缩，仍禁止 `detailAccent` 与实验版收藏色写法）；新增 S1 断言（两版都含顶缘高光与四处按压微缩、至少 3 处 `motion.fast` OutCubic 受控回弹）。
+- **验证**：`check.ps1` 77 项全过；`mock-entry-test.mjs` 全过；忽略注释后的两版 PlayerSkin 代码差异只剩 E11/E12 封面高光与描边、E2 沉红进度条、E9·M3 `detailAccent` 三组实验版沙盒项。
+## 1.2.5 · 发市场前发布门禁收口 + 极端封面取色离线回归（2026-12-31）
+
+- **背景**：发市场前大升级与修复优化规划第 1 批 G1–G3 + S4：把仍停留在开发期的发布口径全部收口到 1.2.5 最终状态，并补一份极端封面取色离线回归。
+- **G1 manifest.changelog**：重写为 5 分组 17 条（23 行），删除「宿主浮层材质联动继续暂停等待官方修复」「本版未发布市场，等待用户实机确认」旧文；补入 O1 失焦约 30Hz 降频、歌词逐行均分行槽（末句不下沉 / 曲头完整）、0.1.18 浮层联动恢复可用且默认关闭、4 条权限同轮一张清单、卸载保留私有数据。
+- **G2 README 宿主基线**：宿主环境行 `>= 0.1.18` 统一为 `>= 0.1.17`，保留括号注明浮层材质联动需 0.1.18 修复的 `appearance.setOverride`，与 manifest `requires.hostVersion` 一致。
+- **G3 README 版本口径**：当前版本行去掉「（待发布）」；导语改为「`1.2.4` 为上一市场版；`1.2.5` 为主壳一体与权限精简版本（鸿蒙 7 底色对齐、播放页歌词行槽、实验版沉浸光感）」。两版 manifest / README 字节同源。
+- **S4 极端封面取色离线回归**：新增 `fog-extreme-regression.mjs`（直接读取 `PlayerSkin.qml` 的 0.62 / 0.59 / 0.12 / 0.50 / 0.55 常量复算 24 组极端封面）。结果：深色未唱白字对雾副底/底最低 6.83:1（≥4.5 通过）；已唱高亮字 `#31cfa1` 最低 3.44:1（荧光绿 / 荧光青 / 蒂芙尼蓝等 8 组低于 4.5，但全部高于 3:1 大字号 AA 门槛，歌词主行 28px+）；暖深灰常量是已调好的原生基线并被 check.ps1 锁定，本轮不改背景参数，作为发市场前待决策项记录。
+- **check.ps1**：0.1.18 浮层断言改为同时校验 `>= 0.1.17` 与 `0.1.18`；新增「发布门禁」断言（两版 changelog 无旧口径、宿主基线一致、README 无待发布 / `>= 0.1.18` 旧文）。
+- **验证**：`check.ps1` 76 项全过；`mock-entry-test.mjs` 全过；`fog-extreme-regression.mjs` 24 组极端封面跑完并输出对比度报告；`pack.ps1` 打包两版覆盖桌面。
+## 1.2.5 · O1 非激活态性能精简：失焦降频、走时不停止（2026-12-31）
+
+- **背景**：整轮规划可选项 O1「非激活态性能精简审计（不改视觉）」——核对暂停播放、窗口失焦、设置弹窗打开三种状态下，封面物理、封面光雾、动态封面、按钮回弹与时钟采样等动画是否还有非必要运行；验收标准为视觉零变化 + 失焦/暂停时 CPU 占用下降。
+- **审计结论（多数门控此前已收口）**：`sceneActive = renderActive && windowActive` 已门控封面物理与指针视差（`lightSceneOn` / `coverPhysicsOn` 依赖 `sceneActive`）、`EchoPluginDynamicCover.visible`、`PlayerCoverFocus` 动态封面 Loader、雾采样（`requestFogSample` 只在 `sceneActive` 时 requestPaint）以及 520ms 雾色交叉淡化（`sceneActive` 转 false 即停并立即落位）；`advancing` 门控 PlayerSkin 共享时钟、`HuaweiLyrics` 与 `HuaweiControls` 的 FrameAnimation（暂停即停）；`MiniAmbient` 的离屏模糊层由 `ambientActive` 门控（窗口失焦即关）；宿主设置/外观中心页面打开时 `page.active=false` 或主窗口失焦，`sceneActive=false` 自动停；按钮回弹、悬停与滑块 Behavior 只在指针交互时触发，无空闲动画。
+- **本轮唯一改动**：`qml/PlayerSkin.qml` 共享时钟 `FrameAnimation.onTriggered` 的采样间隔由 `root.saverMode ? 33 : 16` 改为 `(root.saverMode || !root.windowActive) ? 33 : 16` —— 窗口失焦（点桌面/切到别的窗口）时歌词、进度条与时钟**照常走时**，只把共享采样从约 60Hz 降到约 30Hz（后台重绘频率减半），焦点回到窗口立即恢复 60Hz。`clockActive` 与 `HuaweiLyrics.live` 均未改，不把歌词时钟/逐字高亮绑回窗口焦点。两版 `PlayerSkin.qml` 同改；`PlayerBackdrop.qml`、`MiniAmbient.qml`、`HuaweiLyrics.qml`、`HuaweiControls.qml` 本轮未改。
+- **验证**：`check.ps1` 新增 O1 断言（失焦降频表达式、`running: root.clockActive && root.advancing`、`clockActive` 不含 `Qt.application.active`、`windowActive` 定义不变）共 75 项全过；`mock-entry-test.mjs` 全过；双版同源与差异白名单（4 文件）保持。`manifest.json` 未改（版本 1.2.5、简介、权限、`requires.features` 均不变）；未发布市场、未推 GitHub。
+
+## 1.2.5 · 宿主 0.1.18 适配：恢复「宿主浮层材质联动」（2026-12-31）
+
+- **背景**：宿主 0.1.18（commit `bd26c52`）发布说明「修复卸载插件时可能闪退的问题」。核对上游 `v0.1.17...v0.1.18` 源码变更：`modules/EchoMusic/PluginSdk/EchoPluginAppearanceOverrides.cpp` 的 `permissions.revoked` 回调已由捕获裸 `this` 改为按值捕获 `installation = m_scope.installationId()`（Issue #98 根因消除）；`EchoPluginCover / Navigation / Settings / Sharing / Player::readMedia` 同类裸 `this` 回调与操作结束后的信号断连一并修复。0.1.18 另新增 `storage.removeOnUninstall`（声明才在卸载确认框默认勾选「同时删除插件私有数据」，省略默认保留）与 `audio.dsp.install / audio.dsp.removeOnUninstall / dspInstall`（随包原生音效引擎），本插件均不声明 / 不接；4 条权限 capability 与 manifest 校验规则无变化。
+- **改动**：`entry.mjs` 把 `HOST_GLASS_LINK_SAFE` 置回 `true`，安全闸恢复为「宿主开放 `appearance.setOverride` 接口即可用」（保留常量门位以便再遇宿主缺陷时一键关闸）；移除 `hostGlassTrial`（浮层材质试用确认）偏好键、`HOST_GLASS_TRIAL_HINT` 与相关提示分支，`linkStatus()` 不再下发试用字段；出厂默认仍为关闭、需先开启「弹出层毛玻璃」，授权仍在启动同一轮 4 条权限清单内（无新增权限 / 弹窗）。`qml/AppearanceHostPage.qml` 移除「浮层材质试用确认」开关行；`qml/AppearanceCenter.qml` 移除 `hostGlassTrialOn()` 及「需先打开试用确认」类状态分支；`qml/HmAppearanceCatalog.qml` 设置搜索索引删除该项（35 → 34 项），并把「恢复默认联动」副标题里过时的「应用图标」改为「封面兜底与浮层材质联动」。`README.md` 宿主环境基线改为 `>= 0.1.18`，联动段与卸载数据说明同步更新。`manifest.json` 未改（版本 1.2.5、简介、`capabilities`、`requires.features` 均不变）。
+- **旧数据兼容**：旧版保存的 `link.prefs.hostGlassTrial` 被 `normalizeLinkPrefs` 按白名单自动忽略，不回写；`hostGlassLink` 原值保留。
+- **验证**：`check.ps1` 全量通过（新增「浮层材质联动恢复 + 试用闸清理」断言）；`mock-entry-test.mjs` 新增 `appearance.setOverride` 桩：默认关闭不申请租约 → 打开联动调用一次且租约生效 → 切到其它主题自动释放 → 回华为主题恢复 → `deactivate` 释放租约、监听归零；双版 `entry.mjs` 等 5 个同源文件字节一致，差异白名单仍 4 文件（CHANGELOG.md / HmStyle.qml / HuaweiControls.qml / PlayerSkin.qml）。
+
+## 1.2.5 · 修复歌曲末尾当前歌词一路掉到最底部（2026-12-31）
+
+- **根因**：`HuaweiLyrics.qml` 的 `ListView` 没有底部占位，而 `scrollToCurrent()` 与 `currentAnchorDistance()` 都把目标滚动位置钳制在 `maxY = contentHeight - lines.height`。唱到最后两三句时，当前行下方剩余歌词高度小于「视口高 − 锚点高」，滚动位置提前顶到 `maxY`，当前高亮行只能顺着视口往底部沉（实机截图《说了再见》04:19 高亮行落到窗口底部）。
+- **修复**：给歌词 `ListView` 增加尾部空白 `footer`（高 `max(0, round(lines.height × (1 - clampedAlignPosition)))`），与宿主原生 `PlaybackLyricViewport.qml` 的 `bottomMargin: height - focusCenter` 同原理。加完后 `maxY` 自动放宽，现有 `target = item.y - anchor` 在末句依然不被钳制，当前行稳定停在 `alignPosition` 锚点；`currentAnchorDistance()` 的末段判断同步恢复正常。前半段 `contentY = 0` 首句贴顶不变，窄带与主歌词列均受益；两版 `HuaweiLyrics.qml` 字节同源。
+
+## 1.2.5 · 播放页协调走查微调（1B + 3B，2026-12-31）
+
+- **1B 左栏文字基线对齐封面**：`titleLabel` 与 `artistLabel` 增加 `anchors.leftMargin: coverStage.x`（`artistLabel` 可用宽度同步扣除该偏移），歌名与歌手左边缘与封面左边缘齐平；封面本身坐标、五键播控与进度条外探不变。
+- **3B 歌词右预留收窄、起点不动**：`PlayerLyricsColumn.qml` 宽松档（`layoutTier === 0`）右预留系数由 `width * 0.12` 调为 `width * 0.08`（1665 窗口下可用宽度约 +67px），`normalX` 与中缝公式、`layoutTier` 三档断点、当前行锚点（`alignPosition`）与歌词框底余量（56px）全部保持原值；均衡档 `0.07` 不变。
+
+## 1.2.5 · 整轮 P0 边界修复与本地文档口径收口（2026-12-31）
+
+- **修复 A1 壳层衬底 / 底栏过渡层跨主题串色**：`syncShellSurfaceStyles`（A1 侧栏/底栏暖色衬底）与 `syncNativeSurface`（`lyrics.aboveControls` 底栏上方渐隐，实际挂于宿主 `PlayerBar` 的 `playerbarAboveControls`）原误用含 `extensionSkin` 的 `hostGlassThemeActive`——在「主题是 Echo / 其它第三方主题、只把播放页皮肤选成华为播放页」时也会下发，把暖色染到别的主题。现统一改用只认主题字段（`selectedTheme`/`extensionTheme`）的 `hostThemeActive`，与圆角规则、迷你氛围底门控完全对齐；`hostGlassThemeActive` 仅留给材质联动自身语义。`NativeLyricsFade` 注释同步更正为真实底栏槽位。
+- **皮肤自愈尊重用户手动选择**：新增基于现成 `ctx.io.readValue`/`writeValue`（键 `skin.last-selection`，复用 `storage` 特性、零新权限）的上次皮肤记录与 `appearance.changed` 实时同步。仅当「记录中上次为华为皮肤（或全新安装首次无记录）且本次启动掉回 `cover`/`default`/空、华主题仍生效」时判定为宿主覆盖安装回退并接回一次；用户手动选过宿主封面皮肤（记录已是默认皮肤）则下次重载不再强改。主题判断同时改用含 `extensionTheme` 的口径，兼容主题以覆盖方式生效的场景。监听器与延迟补检定时器均随 `deactivate` 释放。
+- **本地 README 口径修正**：修复权限表第一行 `navigation` 被转义换行损坏的表格；删掉已移除的「应用图标联动默认关闭 / 三项联动状态」旧表述（现为封面兜底与浮层材质两项，浮层材质暂停置灰）；删掉背景段已过时的「实验版另加品牌柔光、漂移色带与镜面高光」（两版 `PlayerBackdrop` 已同源）；更正歌词「字号与宿主 fontScale 同源」的旧描述，写入方案 B 行层级、失焦照常滚动、主题门控与自愈边界说明。`manifest.json` 未改，两版字节同源。
+- 本轮同时把定稿方案 B（上一轮已写入源码但用户机器上还是试装 B 包）一并包含在包内；版本号仍为 `1.2.5`，未发布市场、未推 GitHub。
+
+## 1.2.5 · 歌词行排版定稿：双版统一方案 B（2026-12-31）
+
+- 用户依次实机试装方案 A（正式版试装包）与方案 B（实验版试装包）后选定「还是方案 B 要好一点」，本轮将方案 B 正式收敛为正式版与实验版共同的歌词行排版。
+- 定稿参数（写回双版同源的 `PlayerLyricsColumn.qml`，移除两版 `PlayerSkin.qml` 里的临时分流属性）：当前行 `currentScale=1.15`、字重 700；未唱行字重按 `lyricWeight - 100`（钳制 400~700，当前 `lyricWeight=700` 时为 600 半粗）+ 统一不透明度 `0.65`；行距曲线系数 `lineGapTighten=0.85`（不改已存 `lyricGap` 数值）；固定行槽 `uniformRowSlot: true` 与主列渐隐 `28/36px` 保持不变。
+- 字色继续默认跟随宿主 `lyrics` 域（保留用户 `#31cfa1` 高亮与 `#ffffff` 未唱色），不加字色下拉；窄带 `narrowLyricsStrip` 继续走 `HuaweiLyrics` 原默认值；失焦歌词修复完整保留。
+- 清理后两版 `PlayerSkin.qml` 中本轮歌词排版临时属性已全部移除，`PlayerSkin` 两版差异恢复为原有的实验版视觉沙盒项（差异白名单仍 4 个文件）；版本号仍为 `1.2.5`，未发布市场、未推 GitHub。
+
+## 1.2.5 · 播放页歌词行排版与高亮层级：方案 A（正式版本轮试装）（2026-12-31）
+
+- 本轮只改歌词文字的行排版与明暗层级，不加歌词字色下拉，高亮色默认继续跟随宿主 `lyrics` 域显式字色（当前为 `#31cfa1`），未唱色/位置锚点 `alignPosition`/隐藏已播放/翻译音译仍照常读宿主设置。
+- 本包参数：当前行放大倍率 `1.18`（默认字号下约 28→33px）、字重 `700`；未唱行字重按 `lyricWeight - 200`（下限 400、上限 700，默认 700→500 Medium）+ 统一不透明度 `0.62`；行距映射 `lineGapTighten=0.78`（不动用户已存的 `lyricGap=130` 数值，滑块照常可调）。
+- 共同改动（两版 `HuaweiLyrics.qml` 与 `PlayerLyricsColumn.qml` 字节同源）：非当前行去掉按距离逐行衰减的阶梯透明度（由 `unplayedOpacity` 统一接管），主歌词列上下边缘渐隐从 64/88px 收窄到 28/36px 消除首尾暗残影；行槽高度统一按当前行字号与折行数（`N × currentPx × 1.2`）经隐藏 `Text` 测量预留，切行与副行位置均不再随当前状态变高变矮。
+- 极窄窗 `narrowLyricsStrip` 全部走组件内原默认值（1.12×、原距离衰减、1.0 行距系数、非统一行槽），窄带视觉与之前完全一致。参数从两版各自的 `PlayerSkin.qml` 注入，差异白名单仍保持 4 个文件；`entry.mjs` 未动且字节同源。
+- 版本号仍为 `1.2.5`；未发布市场、未推 GitHub。
+
+## 1.2.5 · 实机复查补修：失焦后歌词停走与当前行不高亮（2026-12-31）
+
+- 实机截屏复现：上一轮只解绑了 `model`，但 `HuaweiLyrics.live` 仍含 `hostWindow.active !== false`，且 `PlayerSkin` 共享时钟 `FrameAnimation` 绑在含 `windowActive` 的 `sceneActive` 上——点桌面窗口一失焦，`onClockChanged` / `onSharedPositionChanged` / 自采样 `FrameAnimation` 同时被拦，导致 `renderTime` 冻在失焦时刻（实测《七里香》失焦 9.25 秒停在 01:16）、`LyricLine` 逐字高亮停走、新歌词不自动滚动。
+- 按宿主官方口径修正：`HuaweiLyrics.live` 去掉 `hostWindow.active !== false`（与官方插件参考 `EchoPluginLyricsView` 完全一致，只排除窗口隐藏/最小化/离页）；`PlayerSkin` 新增 `clockActive`（页面激活且窗口可见未最小化），共享采样 `FrameAnimation` 改由 `clockActive && advancing` 驱动并在恢复时立即 `readClock()`。封面物理、雾色重算等重动效仍由 `sceneActive` 控制，失焦继续省电暂停。两版 `HuaweiLyrics.qml` 字节同源。
+## 1.2.5 · 撤回 A4 律动光感、样式规则主题门控与失焦歌词修复（2026-12-31）
+
+- 用户实机看过加强版 A4 后反馈「律动没什么必要，显示得不好看」，本轮**彻底撤回 A4**：实验版 `PlayerBackdrop.qml` 与 `manifest.json` 恢复和正式版字节一致（清掉全部频谱订阅、`shapeBand`、光晕/光带/两侧光柱代码及 `audioSpectrum` / `audio.spectrum` 声明）；两版差异进一步收窄为 4 个文件（`CHANGELOG.md`、`qml/HmStyle.qml`、`qml/HuaweiControls.qml`、`qml/PlayerSkin.qml`）。授权弹窗仍为 4 条。
+- **圆角与迷你氛围底主题门控（两版 `entry.mjs` 同源）**：全局 `UI_STYLE_RULES` 与 `mini.panel` 透明底 + `applyMiniAmbient` 不再随插件启用常驻，改由 `hostThemeActive`（检查 `appearance.snapshot` 的 `selectedTheme`/`extensionTheme` 是否含 `huawei-music`，不以皮肤选中为条件）判断，经 `syncThemeScopedRules` / `clearThemeScopedRules` 在 `activate`、`appearance.changed` 和 `deactivate` 下发或整体释放；切到其它主题立即清干净，切回华为主题自动恢复，支持批处理 `styleBatch` 与逐条 `styleHandles` 两种落地路径。
+- **失焦误显示「暂无歌词」修复（两版 `HuaweiLyrics.qml` 同源）**：根因是 `ListView` 的 `model` 原来写为 `root.live && root.playerReady ? root.player.lyrics : null`，而 `root.live` 包含 `hostWindow.active !== false`（窗口必须前台有焦点）——鼠标一点桌面或切到别的窗口，`live` 变 false 就把模型置空，列表行全部销毁、`count` 归零弹出「暂无歌词」，切回来时 `contentY` 也丢失。现改为 `model: root.playerReady ? root.player.lyrics : null`；采样与滚动动画仍由 `root.live` 暂停，并在 `onLyricsLiveChanged` 恢复激活时立即 `scrollToCurrent` 对齐当前行（行号直接读宿主实时 `lyricsInfo.currentIndex`）。
+- 版本号仍为 `1.2.5`；未发布市场、未推 GitHub。A4 正式版/实验版默认开关问题随 A4 撤回一并取消。
 # 版本记录
 
-> 版本规则与发布许可见 [VERSIONING.md](VERSIONING.md)。当前市场版本为 **1.2.4**。
+> 版本规则与发布许可见 [VERSIONING.md](VERSIONING.md)。当前市场版本为 **1.2.4**，**1.2.5** 为待发布版本。
 
 ## 版本索引
 
 | 版本 | 状态 | 概述 |
 | --- | --- | --- |
+| `1.2.5` | 待发布 | 鸿蒙 7 底色与中性色板对齐；深色播放页改为封面沉浸暖深灰（顶部光晕）；实验版沉浸光感轻玻璃；深浅色模式默认跟随软件设置；终极大版本批次 0–5：版本号 / 配置白名单 / 封面兜底 / 视觉 token / 懒加载队列 / 目录抽取 / 实机回归修复 |
 | `1.2.4` | 已发布市场 | 整插件超大版本：设计系统 3.0、华为外观中心 3.0（自定义预设 / 设置搜索）、播放页与歌词收口、音质浮层深浅色适配；已移除听歌足迹模块；已适配宿主 0.1.17 主题标准设置项 |
 | `1.2.3` | 已发布市场 | 整体收口与回归：对齐宿主原生音量面板、恢复歌词显示设置、移除专辑墙 / 悬浮歌词 / 分享卡等 |
 | `1.2.2` | 历史版本 | 特别版：空间光感、封面手感、封面聚焦、液态玻璃背景、迷你播放器氛围底 |
 | `1.2.1` | 历史版本 | 综合体验收尾 |
 | `1.2.0` | 历史版本 | 主题页升级 |
+
+## 1.2.5 · A1 主壳一体与权限精简（2026-12-30）
+
+- 用户拍板大改版三小项：A1 按对比示意图做、A4 律动光感先出实验版预览（正式版暂未加入）、删除替换宿主窗口/托盘图标模块；版本号仍 `1.2.5`，不发布市场。
+- **减权限 `appIcons`**：`entry.mjs` 移除 `syncAppIcons` / `appIconLease` / 权限注册项 / `link.prefs.appIcon` 默认值与状态上报，`manifest.json` 移除 `appIcons` capability 与 `app.icons` feature；删除 `AppearanceHostPage` 开关、`AppearanceCenter` 状态文案与 `HmAppearanceCatalog` 搜索索引；移除不再使用的 `assets/tray-icon.png`（`app-icon.png` 仍作插件图标保留）。启动弹窗权限由 5 条减为 4 条，仍同轮并发一张清单。
+- **A1 主壳一体（两版同步，`entry.mjs`）**：新增 `syncShellSurfaceStyles` + `shellSurfaceRules(dark)`，仅在华为音乐主题生效时通过 `ui.styles.registerRule`（priority 60）下发暖色规则：深色 `shell.sidebar #211d1b` / `shell.playerbar #26211f` / 歌曲行 `state:{hovered:true}` `#302623`，浅色对应 `#f6f1ef` / `#fbf6f4` / `#f3e8e5`。不覆盖标题栏避免接缝，不改非悬停与当前播放行背景（原生 `Theme.selected` 完整保留）。监听 `appearance.changed` 跟随主题与深浅色切换，主题不生效或 `deactivate` 时全部 `dispose` 还原。
+- **规则文档更新**：按用户「权限可增可减、符合主题定位即可」的新规更新 `VERSIONING.md` / `README.md` / `manifest.changelog`（删掉旧的「权限不增不减」表述，简介不变）；两版 `entry.mjs` 同源锁定。
+
+## 1.2.5 · 极窄歌词带渐隐修正（2026-12-30）
+
+- 极窄档（F 第 2 档）真机验收发现窄歌词带（高 86px）文字被 `HuaweiLyrics` 默认上下渐隐（64/88px）压暗。给 `HuaweiLyrics.qml` 新增 `edgeFadeTop: 64` / `edgeFadeBottom: 88` 属性（默认与原硬编码一致，主歌词列表现完全不变），`narrowLyricsStrip` 覆盖为 `14` / `20` 并把当前行锚点从 `0.36` 调为 `0.32`，使当前行满亮度停靠在窄带明亮区。两版同步修改、文件字节同源；版本号仍 `1.2.5`，不发布市场。
+
+## 1.2.5 · F 宽松档断点回调（方案 A）（2026-12-30）
+
+- 用户实机反馈原非最大化窗宽（物理 1665px，逻辑 viewW≈1332）下封面/播控与歌词整体左移。原因是该窗宽落入原均衡档 `1000–1400`（左内距 10.5%→7%、歌词间距 8.5%→5%、封面收窄）。经确认采用方案 A：宽松档门槛由 `viewW >= 1400 && viewH >= 640` 下调为 `viewW >= 1200 && viewH >= 600`。
+- 调整后日常非最大化窗宽与最大化均命中 0 档原经典几何（与合并前像素级一致）；均衡档只接管 `viewW 1000–1200`（或高度 560–600）中窄窗；极窄单栏与紧凑歌词带不变。双版同步修改，`check.ps1` 阈值断言同步更新。版本号仍 `1.2.5`，不发布市场。
+
+## 1.2.5 · 合入实验版验证通过的 D（预设文本码）与 F（三档自适应）（2026-12-30）
+
+- 用户在实验版试用后拍板「D/F 可以合入正式版」，同时明确暂不发布市场。版本号仍 `1.2.5`，简介、`manifest.changelog` 与权限清单未动。
+- **D 预设文本码合入正式版**：`AppearanceCenter.qml`、`AppearanceThemePage.qml`、`HmAppearanceCatalog.qml` 与实验版字节同源——外观中心新增默认折叠的「预设文本码」卡片（导出当前组合 / 全选复制 / 粘贴导入自动避重名与字段清洗 / 坏码明确提示），预设行「⋯」菜单新增第 5 项「导出文本码」，搜索支持 `预设文本码` 与别名 `wbm`。纯 QML 实现，不新增权限。
+- **F 三档自适应合入正式版**：`PlayerLyricsColumn.qml` 与实验版字节同源；`PlayerSkin.qml` 精准合入 `viewW`/`viewH`/`layoutTier` 三档（宽松 `≥1400 且 ≥640`、均衡 `1000–1400 且 ≥560`、极窄 `<1000 或 <560`）、各档封面边长与左内距（10.5% / 7% / 居中）、歌名字号与底部紧凑歌词带 `narrowLyricsStrip`（底部余量 ≥104px 才显示，不压五键播控）。
+- **视觉沙盒保持隔离**：实验版专属光效与动效（页面顶部 rim light、封面 E10–E12 双缘镜面高光、音量/换肤/收藏/倍速按压微缩、`detailAccent` 点缀以及 `HmStyle`/`HuaweiControls`/`PlayerBackdrop` 的视觉层差异）**不进入正式版**，正式版保持原华为红视觉。两版差异文件从 10 个收窄至 6 个（`CHANGELOG.md`、`manifest.json` 与 4 个视觉层 QML）。
+
+## 1.2.5 · 批次 3：接入宿主主题设置继承 `appearance.settingsInheritance`（2026-12-30）
+
+- 契约依据：核对宿主 v0.1.17 官方 `docs/plugin-sdk.md` 与源码（`PluginPackage.cpp`、`EchoPluginAppearance.cpp`、`ThemeSettings.cpp`、`ThemeProfiles.cpp`），确认 `appearance.settingsInheritance` 属于 `manifest.requires.features` 兼容特性（不是权限、不进授权弹窗），对应 `extends` 与 `settingsSections` 继承机制；0.1.17 `ctx.supports("appearance.settingsInheritance")` 返回 `true`。
+- 落地内容（两版 `entry.mjs` 同步同源、两版 `manifest.json` 各加 1 条 feature）：
+  - `THEME_DEFINITION` 声明 `extends: "echo"`，`type` 保持 `"default"` 静态分组；显式保留 5 个 `settingsSections`（`colorMode / backgroundShade / transparency / windowFrost / floatingFrost`），不引入 Echo 的 `accent / atmosphere / panelOpacity` 以免覆盖华为红、背景与面板不透明度。
+  - 传给宿主注册的 `defaults` 改由 `themeHostDefaults()` 生成：背景遮罩、透明度、窗口/弹出层毛玻璃 4 项从宿主 Echo `schema.defaults` 继承（合并结果与原 `0 / 0 / false / false` 完全一致）；`colorMode` 显式保留 `"inherit"`，防止 `defaultMode: "dark"` 把 schema 默认推成 `"default"`（接管宿主深浅色）。
+  - `registerThemeSafely` 支持运行期 `ctx.supports("appearance.settingsInheritance")` 探测，并提供三级回退：`extends + settingsSections` → 仅 `settingsSections`（去 `extends`）→ 旧协议（去标准块与 `extends`），任何情况下都不丢主题卡片。
+- 离线校验：模拟宿主合并 `schema.defaults + plugin.defaults` 后与旧默认值逐项一致，`colorMode` 为 `inherit`；正常、无 supports、注册拒 extends、拒全部三种路径回退结果符合预期。版本号仍为 `1.2.5`，简介、`manifest.changelog`、权限清单均未改，未发布市场 / 未推 GitHub。
+- 说明：批次 2 的 D（预设文本码）与 F（三档自适应）目前仍只在实验版，正式版布局与外观中心 QML 保持原样；本批 B 属共享 `entry.mjs` 注册声明，按同源锁定规则两版同步。
+
+## 1.2.5 · 鸿蒙 7 底色对齐与实验版沉浸光感
+
+### 卸载闪退修复（2026-12-29）
+
+针对用户反馈「卸载插件时宿主卡死、闪退并重启」，两版同步处理（版本号仍为 1.2.5、简介与权限未动、未发布市场）：
+
+- **根因（宿主 0.1.17 缺陷）**：宿主 `EchoPluginAppearance::setOverride` 在权限回收信号 `permissions.revoked` 的回调中捕获了裸 `this` 并读取 `m_scope.installationId()`。卸载时 `PluginRuntimeMutation::removeEntry` 在销毁插件上下文后调用 `permissions.forgetInstallation()`，逐条 `revoke` 触发该回调，访问已释放的 `EchoPluginContext`，与崩溃转储 `b87ae656-…dmp`（`0xC0000005`、`QString` 拷贝、`"appearance"` 字符串比较、`PluginPermissionStore` 栈帧）一致；已核对宿主 main（`0a88c3df`）仍未修复。
+- **复现与定位**：仅在「浮层材质联动」开启并真正拿到 `appearanceOverride` 租约时稳定复现——旧安装的 `link.prefs.hostGlassLink` 为 `false` 时卸载均成功；在插件设置 → 宿主联动开启开关、状态摘要显示「浮层材质：已生效」后卸载，宿主日志停在 `Deactivated/Disabled`、无 `management finished`，进程立即退出。关闭开关不产生租约时卸载正常。
+- **修复**：`entry.mjs` 新增 `HOST_GLASS_LINK_SAFE = false` 安全门，暂停 `ctx.appearance.setOverride("huawei.link-glass", …)` 调用（不再创建 `appearanceOverride` 租约），并把 `linkSupport.appearance` 置为 `false` 让「宿主浮层材质联动」开关置灰；若旧数据里 `hostGlassLink` 仍为 `true`，宿主联动页状态摘要显示「浮层材质：不支持」，状态卡下方红字提示「当前宿主版本的浮层材质接口存在卸载闪退缺陷，已暂停浮层材质联动（等待宿主修复）」。两版 `entry.mjs` 保持同源一致。
+- **验证**：`check.ps1` 全量通过；实验版实机安装并授权，主题选中、状态确认「浮层材质：不支持」与提示文案，卸载后宿主日志出现 `management finished success=1`、插件目录移除且宿主进程保持存活；等待宿主修复后可把 `HOST_GLASS_LINK_SAFE` 改回 `true` 并在实机复测「开启联动 → 卸载」无崩溃后再恢复开关。
+
+### 终极大版本批次 0–5（2026-12-29）
+
+按《华为音乐主题插件·终极大版本升级规划》批次推进，版本号保持 `1.2.5`，不新增权限、不恢复已删模块、未发布市场：
+
+- **批次 0 冻结基线**：改动前整工程完整备份并记录双包 MD5 与 37 项校验结果。
+- **批次 1 P0 修复**：`entry.mjs` 遗留 `PLUGIN_VERSION` 由 `1.2.4` 修正为 `1.2.5`；抽出 `COLOR_MODES` / `PERFORMANCE_MODES` 常量；`skinDefaults`、`validateSkin`、`normalizePreset` 补 `coverAccentOn`，播放页「恢复默认」会关闭封面副色；`cleanPatchPart(part, scope)` 按主题 / 皮肤默认键白名单过滤写入，旧配置里的 `matteTint` / `glass` 等已移除字段不再回写。两版 `entry.mjs` 继续同源。
+- **批次 1 播放页兜底**：新增 `resetFogColors(animate)`；无封面、取色全透明或 Canvas 抛错时回到固定暖深灰 `#453d38 / #322e2c / #2a2829`；清理 `HmModal.qml`、`HmStyle.qml`、`QueuePanel.qml` 中过期注释。
+- **批次 2 视觉 token 与对比度**：`HmStyle.qml` 增加页面底色、天光、页面遮罩、迷你播放器底色与遮罩、播放页雾色 / 场景兜底 / 顶部压暗、进度轨道与已播段、浅底文字等 token；`ThemeBackdrop.qml`、`MiniAmbient.qml`、`AppearanceCenter.qml`、`HmCloseButton.qml`、正式版 `HuaweiControls.qml` 改用 token。`MiniAmbient.qml` 修复未绑定 `amb.dark` 的问题；实验版恢复原有半透明进度轨道 `#4dffffff / #30ffffff`。`check.ps1` 扩展正文 / 副文字 / 强调文字在浅深与页面 / 卡片 / 迷你底上的对比度检查，最低 4.83:1。
+- **批次 3 拆分与减重**：新增 `HmAppearanceCatalog.qml`（整套预设、歌词预设、35 项设置搜索索引）与 `HmPlayerCatalog.qml`（音质简称与音质选项配色表），由 `AppearanceCenter.qml` 与两版 `PlayerSkin.qml` 引用；`QueuePanel` 改为 `Loader { source: "QueuePanel.qml" }` 懒加载，`PlayerSkin.qml` 的 `queueLoader.onLoaded` 绑定 `player / playlist / plugin` 并关闭 `glass`；`QueuePanel.qml` 的 `player` 改为可空属性以配合懒加载。随后外观中心四页（主题氛围 / 播放页与歌词 / 性能 / 宿主联动）拆为 `AppearanceThemePage.qml`、`AppearancePlayerPage.qml`、`AppearancePerformancePage.qml`、`AppearanceHostPage.qml`，播放页进一步拆出背景取色层 `PlayerBackdrop.qml`、右列歌词 `PlayerLyricsColumn.qml`、封面聚焦层 `PlayerCoverFocus.qml` 与音质浮层 `PlayerQualityPopup.qml`；文件数由 81 增至 91，QML 由 29 增至 39。
+- **批次 4 实机回归与修复**：中间包实机加载暴露新目录组件 `AppearanceCatalog` 与宿主内置 `EchoMusic.Theme.AppearanceCatalog` 重名，导致插件设置弹窗空白（日志 `Owned by ThemeStore`）；将本地组件改名为 `HmAppearanceCatalog.qml` / `HmPlayerCatalog.qml` 并更新引用后，实验版与正式版分别在宿主 0.1.17 覆盖安装，授权弹窗仍只有一张；四个设置页签、设置搜索、播放页、播放队列均实机通过；补齐四页与播放页四组件拆分后，两版再次覆盖加载，四页签渲染、设置搜索、播放页背景与歌词、音质浮层、懒加载队列均正常，日志无新增 QML 报错。
+- **批次 5 文档与校验**：同步 README 文件结构、VERSIONING 范围、CHANGELOG、两版 manifest 更新日志；`check.ps1` 增补文件数 / QML 数、目录组件引用、队列懒加载、去重命名与配置默认值断言；重新打包并回读逐文件比对。未执行市场或 GitHub 发布。
+
+### 前期：底色对齐与实验版沉浸光感
+
+按用户批准的《HarmonyOS 7 系统底色与沉浸光感调研（供 1.2.5 参考）》落点推进（版本号 1.2.5、简介与权限未动、未发布市场）：
+
+- **主题与界面色板（两版）**：`entry.mjs` 浅色页底 `#F1F3F5` + 卡片 `#FFFFFF`，深色页底 `#000000` + 卡片 `#191A1C`，浮层 `#191A1C → #202224 → #2E3033`；`HmStyle.qml` 强调红统一为系统警示红 `#E84026`，文字层级改为中性灰阶（`#E6E6E6 / #B8B8B8 / #999999`），旧暖紫灰全部替换；21 个设置图标 SVG 描边同步 `#E84026`。
+- **主题页与迷你播放器**：`ThemeBackdrop.qml` 深色页底近纯黑、浅色 `#F1F3F5`，页顶天光与红色余光收弱；`MiniAmbient.qml` 深色三段 `#1F2124 → #191A1C → #121315`、浅色 `#FFFFFF → #F7F8FA → #EEF0F2`；`AppearanceCenterSettings` 弹窗内容底改 `#191A1C / #FFFFFF`，浅色中性文字 `#1A1A1C / #66696C`。
+- **播放页（两版 `PlayerSkin.qml`）**：深色背景改为**封面沉浸暖深灰**，对齐华为音乐原生播放页而非系统设置页纯黑：深色 `fogTone` 参数改为饱和度 0.62 / 亮度上限 0.59 / 混入近黑 12%，取消整页黑蒙层（`fogVeilDark` 0）；顶部取上半区均值作封面光晕（0→8%），中段取全图均值 ×0.50 落暖深灰（42%），底色取下半区均值 ×0.55 收暗（100%）；顶部只剩约 9% 轻压接窗口栏；8×8 上下半区取色保留。正式版保持中性灰进度、不加漂移/品牌柔光呼吸，实验版继续保留顶部品牌柔光、漂移色带与封面镜面高光；无封面/关闭变色时的兜底底色与默认雾色同步改为暖深灰 `#2D2B2A`，不再落回近黑。
+- **正式版播放进度与背景取舍**：已播段改中性灰渐变 `#B9BEBD → #D6D9D8 → #F4F6F5`，轨道 `#3C3B39`，悬停整体提亮；背景按用户反馈同步实验版 8×8 双区取色与新版暖深灰参数，但不加入实验版的漂移色带、品牌柔光呼吸与封面副色点缀；实验版红进度与既有动效不变。
+
+- **正式版克制处理**：同一套轻玻璃参数在正式版只保留 0.18 顶缘亮边与 0.06 轻高光，浮层磨砂强度维持 0.13 / 0.08 / 0.05，不引入新的漂移或呼吸动效；底栏继续交还宿主原生，不叠画玻璃底托。
+- **更新日志排版**：两版 `manifest.json` 的 `changelog` 从长串分号句改为「标题 + 分组短句 + 项目符号（•）」分节排版，并写入 1.2.5 本轮内容。
+- **强调红文字可读性**：`HmStyle` 新增 `accentText`（深色 `#FF7A66` / 浅色 `#C2341E`），仅用于外观中心提示与当前标记、下拉选中项、直播标签、侧栏词标等小号强调文字；填充、图标、进度、焦点环继续使用 `#E84026`，深底/浅底对比度均不低于 4.5:1。
+- **封面沉浸背景固定开启**：按用户要求移除外观中心「播放页与歌词」里的「专辑哑光变色」开关、设置项搜索条目与整套预设中的 `matteTint`；`PlayerSkin.qml` 的 `matteTintOn` 固定为 `true`，旧配置里保存的 `matteTint:false` 不再生效，无封面时回退暖深灰 `#2D2B2A`。
+- **预览图与发布前校验**：`assets/preview.jpg` 改为 1.2.5 封面沉浸暖深灰（顶部光晕）配色；`check.ps1` 增补轻玻璃参数、强调红与对比度、更新日志分组排版、两版差异白名单语义断言，`pack.ps1` 打包后回读 zip 逐文件比对源文件；未执行市场发布。
+- **深浅色模式默认跟随软件设置**：`entry.mjs` 的 `themeDefaults.colorMode` 与预设兜底默认值由 `default` 改为 `inherit`，宿主「设置 → 界面与外观 → 深浅色模式」默认不再被主题接管，可直接调节宿主与主题主界面；`AppearanceCenter.qml` 恢复主题氛围默认与下拉兜底同步改为 `inherit`。主题设置与宿主标准控件仍保留主题默认 / 跟随系统 / 浅色 / 深色选项；播放页按约定继续固定深色，不随深浅色切换；`check.ps1` 增加两版默认值与预设兜底断言。
 
 ## 1.2.4 · 下拉选择按钮点击收起修复
 

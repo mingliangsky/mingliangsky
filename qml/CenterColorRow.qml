@@ -13,13 +13,35 @@ Item {
     property string title: ""
     property string subtitle: ""
     property color swatch: "#ffffff"
+    // 1.2.5 · 对比度守门：以页面底色 base 为参照，低于 minContrast 时提示（只提示，不改用户选择）。
+    property color base: "#1a1a1c"
+    property real minContrast: 2.8
     signal reset()
     signal pick()
     width: parent ? parent.width : 0
     readonly property bool narrow: width > 0 && width < 380
-    height: ccr.narrow
+    function channelLum(v) {
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+    }
+    function colorLum(c) {
+        return 0.2126 * ccr.channelLum(c.r) + 0.7152 * ccr.channelLum(c.g) + 0.0722 * ccr.channelLum(c.b)
+    }
+    // 半透明色先按 alpha 叠到底色上，再算 WCAG 对比度。
+    readonly property real contrastRatio: {
+        const a = ccr.swatch.a === undefined ? 1 : ccr.swatch.a
+        const mix = Qt.rgba(ccr.swatch.r * a + ccr.base.r * (1 - a),
+                            ccr.swatch.g * a + ccr.base.g * (1 - a),
+                            ccr.swatch.b * a + ccr.base.b * (1 - a), 1)
+        const l1 = ccr.colorLum(mix)
+        const l2 = ccr.colorLum(ccr.base)
+        const hi = Math.max(l1, l2)
+        const lo = Math.min(l1, l2)
+        return (hi + 0.05) / (lo + 0.05)
+    }
+    readonly property bool lowContrast: ccr.contrastRatio < ccr.minContrast
+    height: (ccr.narrow
             ? (ccr.subtitle.length > 0 ? 104 : 84)
-            : (ccr.subtitle.length > 0 ? 60 : 48)
+            : (ccr.subtitle.length > 0 ? 60 : 48)) + (ccr.lowContrast ? (ccr.narrow ? 22 : 18) : 0)
     opacity: ccr.enabled ? 1 : 0.42
     Rectangle {
         anchors.fill: parent
@@ -57,6 +79,15 @@ Item {
             elide: Text.ElideRight
             lineHeight: 1.15
             font: host.hmFont(11, Theme.regularWeight)
+        }
+        Label {
+            width: parent.width
+            visible: ccr.lowContrast
+            text: qsTr("提示：对比度 ") + ccr.contrastRatio.toFixed(1) + qsTr(":1，可能看不清")
+            color: host.accentText
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            font: host.hmFont(11, Theme.mediumWeight)
         }
     }
     Row {

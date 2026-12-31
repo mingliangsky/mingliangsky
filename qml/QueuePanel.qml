@@ -22,7 +22,7 @@ Item {
     function hmFont(pixelSize, weight, tabular) {
         return style.hmFont(pixelSize, weight, tabular)
     }
-    required property var player
+    property var player: null
     property var playlist: null
     property var plugin: null
     signal closed
@@ -236,6 +236,10 @@ Item {
         if (!root.dragActive) return
         root.dragY = rootY
         root.updateDragTarget()
+    }
+    // 1.2.5 · S2 宿主 aboutToClose 同步收口：正在拖动排序时按当前落点提交，不丢用户刚排好的顺序。
+    function commitPending() {
+        if (root.dragActive) root.finishDrag()
     }
     function finishDrag() {
         if (!root.dragActive) return
@@ -934,7 +938,7 @@ Item {
             }
         }
 
-        // 1.2.3 · 全插件整体化：统一关闭热区（HmCloseButton），与足迹弹层 / 报告一致。
+        // 1.2.3 · 全插件整体化：统一关闭热区（HmCloseButton）。
         HmCloseButton {
             id: closeButton
             anchors.right: parent.right
@@ -1118,7 +1122,7 @@ Item {
                 }
                 GradientStop {
                     position: 1.0
-                    color: previewHover.pressed ? "#33f04438" : (previewHover.containsMouse ? "#26f04438" : "#14f04438")
+                    color: previewHover.pressed ? "#33e84026" : (previewHover.containsMouse ? "#26e84026" : "#14e84026")
                 }
             }
             border.width: 1

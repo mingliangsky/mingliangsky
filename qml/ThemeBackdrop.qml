@@ -7,6 +7,7 @@ Item {
     id: root
     // 1.2.2：环境色与光晕过渡统一走动效 token。
     HmMotion { id: motion }
+    HmStyle { id: style; dark: root.dark }
     property EchoPluginContext plugin: null
     property EchoPluginViewContext page: null
     property AppearanceConfiguration configuration: null
@@ -24,9 +25,10 @@ Item {
     readonly property bool dark: Theme.dark
     readonly property real glow: (typeof values.redGlow === "number" ? values.redGlow : 45) / 100
     readonly property bool motionAllowed: Theme.store ? Theme.store.motionEnabled !== false : true
-    readonly property color baseTop: root.dark ? "#201f21" : "#f9f6f8"
-    readonly property color baseMid: root.dark ? "#1e1d1f" : "#f4f0f2"
-    readonly property color baseBottom: root.dark ? "#191819" : "#ebe6ea"
+    // 1.2.5 · 对齐鸿蒙 7：深色页面底纯黑，浅色页面底 #F1F3F5，三段只保留极轻的纵向层次。
+    readonly property color baseTop: style.palPageTop
+    readonly property color baseMid: style.palPageMid
+    readonly property color baseBottom: style.palPageBottom
 
     // 宿主会按当前封面主色在页面上半部叠加一层"封面氛围"渐变（顶部约 30% 不透明度、
     // 到 80% 高度归零），深色下就是"上半暖亮、下半冷暗"的阴阳分界。
@@ -78,9 +80,10 @@ Item {
         anchors.top: parent.top
         height: Math.min(260, root.height * 0.34)
         gradient: Gradient {
-            GradientStop { position: 0; color: root.dark ? "#12ffffff" : "#8cffffff" }
-            GradientStop { position: 0.55; color: root.dark ? "#06ffffff" : "#33ffffff" }
-            GradientStop { position: 1; color: "#00ffffff" }
+            // 1.2.5 · 深色页顶天光收弱，避免纯黑底被提成灰；浅色只留极淡的纸面亮度。
+            GradientStop { position: 0; color: style.palSkyStart }
+            GradientStop { position: 0.55; color: style.palSkyMid }
+            GradientStop { position: 1; color: style.palSkyEnd }
         }
     }
 
@@ -91,7 +94,7 @@ Item {
         objectName: "themeBackgroundShade"
         anchors.fill: parent
         visible: opacity > 0
-        color: root.dark ? "#000000" : "#ffffff"
+        color: style.palPageShade
         opacity: Math.max(0, Math.min(85, Number(Theme.store && Theme.store.backgroundShade !== undefined ? Theme.store.backgroundShade : 0))) / 100
         Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: motion.fast; easing.type: Easing.OutCubic } }
     }
@@ -102,7 +105,7 @@ Item {
         y: root.height * -0.48
         width: Math.max(root.width, root.height) * 0.68
         height: width
-        opacity: root.glow * (root.dark ? 0.075 : 0.05)
+        opacity: root.glow * (root.dark ? 0.045 : 0.032)
         visible: opacity > 0.001
         Behavior on opacity { enabled: root.motionAllowed; NumberAnimation { duration: motion.base; easing.type: Easing.OutCubic } }
         Image {
@@ -123,7 +126,7 @@ Item {
         y: root.height * 0.66
         width: Math.max(root.width, root.height) * 0.62
         height: width
-        opacity: root.glow * (root.dark ? 0.032 : 0.022)
+        opacity: root.glow * (root.dark ? 0.020 : 0.014)
         visible: opacity > 0.001
         Image {
             anchors.centerIn: parent

@@ -63,6 +63,18 @@ Item {
     // 行距百分比：100 为基准（字号 × 0.35 的间隙），设置面板里可调 40%~200%。
     // 基准间隙从 0.7 字压到 0.35 字 —— 原来一行到下一行空得太开，整块歌词是散的。
     property real lineGap: 100
+    // 1.2.5 歌词行层级方案参数：主歌词列由 PlayerLyricsColumn 经 PlayerSkin 注入，窄带沿用紧凑默认值。
+    property real currentScale: 1.12
+    property int unplayedWeightDelta: 0
+    property real unplayedOpacity: -1
+    property real lineGapTighten: 1.0
+    property bool uniformRowSlot: false
+    // 1.2.5 · S3 跟随宿主「弹簧动画」（lyrics 域 enableSpring）：true 走 620ms OutCubic 长尾缓收束（弹簧手感），false 走 240ms OutQuart。
+    // 注意：不能用 SpringAnimation/Behavior 直接驱动 Flickable.contentY（Qt 6 会数值发散把列表甩出屏幕），只能用定时曲线。
+    property bool springFollow: true
+    // 视口上下边缘渐隐长度（px）：默认 64/88 供主歌词列使用；极窄紧凑歌词带高度小，可传入较小值避免当前行被渐隐压暗。
+    property real edgeFadeTop: 64
+    property real edgeFadeBottom: 88
     // 5.9.8：播放页里由 PlayerSkin 统一按 60Hz 采样一次，歌词与控制条共用同一个时间原点；
     // -1 表示没人提供共享值，这时本组件自己采样（和之前一致）。
     property real sharedPosition: -1
@@ -87,12 +99,12 @@ Item {
     readonly property var player: page && page.player ? page.player : null
     readonly property bool playerReady: player !== null && typeof player === "object"
     readonly property var lyricsInfo: playerReady && player.lyricsInfo ? player.lyricsInfo : ({})
-    // 1.2.4：窗口销毁/切换时 Window.window 可能为 null，先缓存再逐项判空；
-    // 同时把窗口失焦（被其它应用盖住）纳入暂停条件，失焦时停止采样与滚动，回来再无缝对齐当前行。
+    // 1.2.5 实机复查：对齐宿主官方参考 EchoPluginLyricsView 与 PlaybackPage.hostWindowPresented，
+    // live 只排除隐藏/最小化/离开页面，不再要求窗口前台焦点——点桌面失焦时歌词照常走时、逐字高亮和自动滚行。
     readonly property var hostWindow: Window.window
     readonly property bool live: visible && root.page !== null && root.page.active === true
         && root.hostWindow !== null && root.hostWindow.visible === true
-        && root.hostWindow.visibility !== Window.Minimized && root.hostWindow.active !== false
+        && root.hostWindow.visibility !== Window.Minimized
     property bool followCurrent: true
     property real renderTime: playerReady ? player.positionMs : 0
     // 1.2.1：减少动效时歌词滚动与行间明暗切换都直接落位，不再播补间动画。
@@ -193,7 +205,7 @@ Item {
     onGapStartMsChanged: root.scheduleInterlude(false)
     onGapEndMsChanged: root.scheduleInterlude(false)
     onInterludeWaitingChanged: root.scheduleInterlude(false)
-    onLyricsLiveChanged: if (root.lyricsLive) root.refreshInterludeGaps()
+    onLyricsLiveChanged: if (root.lyricsLive) { root.refreshInterludeGaps(); if (root.followCurrent && root.playerReady) Qt.callLater(root.scrollToCurrent) }
     onLyricRowsModelChanged: root.refreshInterludeGaps()
     onRenderTimeChanged: if (root.lyricsLive) root.updateInterlude(root.renderTime)
     Component.onCompleted: {
@@ -233,14 +245,15 @@ Item {
     function scrollToCurrent() {
         if (!playerReady || root.resizing)
             return
+        const minY = lines.originY
+        const maxY = Math.max(minY, lines.originY + lines.contentHeight - lines.height)
         const index = root.player.lyricsInfo.currentIndex
         if (index === undefined || index < 0) {
             root.scrollRetry = 0
-            lines.contentY = 0
+            lines.contentY = minY
             return
         }
         const anchor = lines.height * Math.max(0, Math.min(1, root.alignPosition))
-        const maxY = Math.max(0, lines.contentHeight - lines.height)
         const item = lines.itemAtIndex(index)
         let target
         if (item) {
@@ -253,9 +266,61 @@ Item {
             }
             // 平均行高只用来“先靠过去”，真正的落位仍等 item 就位后重算。
             const count = Math.max(1, lines.count)
-            target = index * (lines.contentHeight / count) - anchor
+            target = minY + index * (lines.contentHeight / count) - anchor
         }
-        lines.contentY = Math.max(0, Math.min(target, maxY))
+        lines.contentY = Math.max(minY, Math.min(target, maxY))
+    }
+    // 间奏三点出现/消失会改变行高并触发 ListView 重排（originY 与 item.y 同步偏移），
+    // 可能打断 240ms contentY 动画，让列表停在偏离锚点的位置（首行被推出视口、末句偏上）。
+    // 排版稳定 90ms 后核对一次，仅当跟随中且真实偏差 >1px 才校正；无偏差即不动，不会自循环。
+    Timer {
+        id: placementSettle
+        interval: 90
+        repeat: false
+        onTriggered: root.ensureCurrentPlacement()
+    }
+    property int placementCheckCount: 0
+    function schedulePlacementCheck() {
+        if (root.live && root.followCurrent && root.playerReady && !lines.dragging && !lines.flicking) {
+            placementCheckCount = 0
+            placementSettle.restart()
+        }
+    }
+    function ensureCurrentPlacement() {
+        if (!root.live || !root.followCurrent || !root.playerReady || root.resizing || lines.dragging || lines.flicking) {
+            placementCheckCount = 0
+            return
+        }
+        const index = root.player.lyricsInfo.currentIndex
+        if (index === undefined || index < 0) {
+            placementCheckCount = 0
+            return
+        }
+        const item = lines.itemAtIndex(index)
+        const minY = lines.originY
+        const maxY = Math.max(minY, lines.originY + lines.contentHeight - lines.height)
+        const anchor = lines.height * Math.max(0, Math.min(1, root.alignPosition))
+        let settled = false
+        if (item) {
+            const target = Math.max(minY, Math.min(item.y - anchor, maxY))
+            if (Math.abs(lines.contentY - target) <= 1.0)
+                settled = true
+            else
+                root.scrollToCurrent()
+        } else {
+            // 目标行 delegate 尚未建出：先让 scrollToCurrent 朝估算位置滚动（其内部也会重试），稍后继续核对。
+            root.scrollToCurrent()
+        }
+        if (settled) {
+            placementCheckCount = 0
+            return
+        }
+        if (placementCheckCount < 12) {
+            placementCheckCount += 1
+            placementSettle.restart()
+        } else {
+            placementCheckCount = 0
+        }
     }
     // 1.2.4 · 滚动/焦点优化：用户滚回当前句附近时自动恢复跟随，避免轻微拖动后一直停在「返回当前行」；
     // 真正滚远阅读前文/后文时仍保持手动阅读，不抢滚动。
@@ -269,8 +334,9 @@ Item {
         if (!item)
             return -1
         const anchor = lines.height * Math.max(0, Math.min(1, root.alignPosition))
-        const maxY = Math.max(0, lines.contentHeight - lines.height)
-        const target = Math.max(0, Math.min(item.y - anchor, maxY))
+        const minY = lines.originY
+        const maxY = Math.max(minY, lines.originY + lines.contentHeight - lines.height)
+        const target = Math.max(minY, Math.min(item.y - anchor, maxY))
         return Math.abs(lines.contentY - target)
     }
     function resumeFollowIfNearCurrent() {
@@ -354,13 +420,26 @@ Item {
         EchoViewPoolGuard {
             targetView: lines
         }
-        model: root.live && root.playerReady ? root.player.lyrics : null
+        // 失焦（点桌面/切窗口）只停采样与动画，不能把 model 置 null：否则列表销毁、count 归零误显示「暂无歌词」并丢失 contentY。
+        model: root.playerReady ? root.player.lyrics : null
+        // 尾部占位（与宿主原生 PlaybackLyricViewport 的 bottomMargin 同理）：
+        // 没有它时 contentY 被钳在 contentHeight - height，唱到最后几句下方剩余歌词
+        // 填不满锚点以下的空间，当前高亮行就被迫一路掉到视口最底部。
+        // 留出「视口高 × (1 - alignPosition)」的空白后，末句也能停在锚点位置；
+        // contentY 下限取 Flickable 的 originY（列表重排后 originY 可能非 0，写 0 会把首行推出视口）。
+        footer: Item {
+            width: 1
+            height: Math.max(0, Math.round(lines.height * (1 - Math.max(0, Math.min(1, root.alignPosition)))))
+        }
         // 行距跟着字号走：字号调大时行距同比放宽，调小也不会挤成一坨；
         // 再乘上设置里的行距百分比，用户自己决定"疏"还是"紧"。行高本身已经等于文字高度（没有多余留白），
         // 所以这里量的就是真实的“行与行之间的距离”，下限给 1px，压到底也不会粘在一起。
         // 行距以 100% 为基准（0.35 字），往上更陡：200% 约 1.45 字、40% 几乎贴在一起，
     // 让滑块从紧到松的变化肉眼明显；同时按字号缩放，字号调大行距一起变大。
-    spacing: Math.round(Math.max(0.02, 0.35 + (root.lineGap - 100) * 0.011) * root.baseFont.pixelSize)
+    spacing: Math.round(Math.max(0.02, (0.35 + (root.lineGap - 100) * 0.011) * root.lineGapTighten) * root.baseFont.pixelSize)
+        onOriginYChanged: root.schedulePlacementCheck()
+        onContentHeightChanged: root.schedulePlacementCheck()
+        onContentYChanged: root.schedulePlacementCheck()
         onMovementStarted: if (root.live) root.followCurrent = false
         onMovementEnded: root.resumeFollowIfNearCurrent()
         onFlickingChanged: {
@@ -374,9 +453,14 @@ Item {
         Accessible.name: qsTr("歌词")
         Behavior on contentY {
             enabled: root.liveMotion && !lines.dragging && !lines.flicking
-            // 5.8.1：换行滚动从 320ms 收到 240ms。一句歌词只走 60px 左右，320ms 会明显“追不上”唱到的地方，
-            // 240ms 起手就跟得上，又还留得住缓出的尾。
-            NumberAnimation { duration: motion.slow; easing.type: Easing.OutQuart }
+            // 1.2.5 · S3 跟随宿主「弹簧动画」：开启时为弹簧手感的长尾缓收束（620ms OutCubic，无过冲）；
+            // 关闭时为 240ms OutQuart 快出缓收。
+            // 这里必须用时间曲线而不是 SpringAnimation：Behavior + SpringAnimation 直接驱动 Flickable.contentY
+            // 会因 Qt 6 对 contentY 的边界钳制产生数值发散（实测 contentY 指数级增大，歌词整列被甩出视口而空白）。
+            NumberAnimation {
+                duration: root.springFollow ? 620 : 240
+                easing.type: root.springFollow ? Easing.OutCubic : Easing.OutQuart
+            }
         }
 
         delegate: Item {
@@ -395,13 +479,18 @@ Item {
             width: ListView.view.width - (root.alignLeft ? 0 : 48)
             x: root.alignLeft ? 0 : 24
             readonly property string secondaryText: [root.player.lyricsInfo.romanization ? line.romanization : "", root.player.lyricsInfo.translation ? line.translation : ""].filter(s => s.length > 0).join("\n")
-            // 主行字体：常规行用基础字号，当前行放大到基础字号的 1.12 倍（并且只取整像素，
-            // 不做非整数缩放 —— 缩放会把笔画边缘重新采样成灰边，字号越大越明显）。
+            // 主行字体：常规行用非当前行字重，当前行放大到 currentScale 倍并加粗（只取整像素，
+            // 不做非整数缩放 —— 缩放会把笔画边缘重新采样成灰边）。
             readonly property int basePx: Math.round(root.baseFont.pixelSize)
-            readonly property int currentPx: Math.round(basePx * 1.12)
+            readonly property int currentPx: Math.round(basePx * root.currentScale)
+            readonly property int nonCurrentWeight: Math.max(400, Math.min(700, baseWeight + root.unplayedWeightDelta))
+            readonly property font nonCurrentFont: root.hmFont(basePx, nonCurrentWeight)
+            // 固定行槽：严格按 LyricLine 的「折行数 × 当前行字号 × 1.2」预留（可用宽同样扣 2 倍当前字号 paintPadding），
+            // 当前行与非当前行高度完全一致，切行不再把下面几行顶跳，长句折两行也不会压字。
+            readonly property int rowSlotMainH: Math.round(Math.max(1, slotMeasure.lineCount) * currentPx * 1.2)
             // 曲目信息行（歌名 - 歌手 / 作词 / 作曲 / 编曲 / 制作人）不再单独缩小、单独调淡：
             // 它们跟歌词用同一套字号、字重、颜色和行距，整块看过去才是齐的。
-            readonly property font lineFont: isCurrent ? currentFont : root.baseFont
+            readonly property font lineFont: isCurrent ? currentFont : line.nonCurrentFont
             // 行高一律按「当前行字号」预留：每一行都不随当前状态变高变矮，
             // 换行时下面的歌词不会被顶得往上跳一下（那是之前最容易被看成“页面抖了一下”的地方）。
             // 行高只算“字真正占的高度”：LyricLine 的 implicitHeight 里含了一圈 paintPadding
@@ -426,7 +515,7 @@ Item {
                 ? 0
                 : ((lineText.length === 0 && secondaryText.length === 0)
                     ? line.interludeHeight
-                    : line.interludeHeight + Math.round(mainHeight) + 4 + (secondary.visible ? Math.round(secondary.implicitHeight) + 5 : 0))
+                    : line.interludeHeight + (root.uniformRowSlot ? line.rowSlotMainH : Math.round(mainHeight)) + 4 + (secondary.visible ? Math.round(secondary.implicitHeight) + 5 : 0))
             // 性能：视口渐隐（edgeFade）在滚动时是逐帧变化的，所以它只做纯乘法、不带动画；
             // 真正需要过渡的“当前行/非当前行”明暗放到内层 lineBody 上，只在换行时触发一次。
             opacity: line.edgeFade
@@ -436,11 +525,11 @@ Item {
             readonly property bool isCurrent: root.playerReady && root.player.lyricsInfo.currentIndex === line.index
             // 视口上下边缘渐隐：越靠近边界越淡，纯透明度计算，无贴图、无遮罩。
             readonly property real viewportY: line.y - lines.contentY
-            readonly property bool canScrollUp: lines.contentY > 0.5
-            readonly property bool canScrollDown: lines.contentY < lines.contentHeight - lines.height - 0.5
+            readonly property bool canScrollUp: lines.contentY > lines.originY + 0.5
+            readonly property bool canScrollDown: lines.contentY < lines.originY + lines.contentHeight - lines.height - 0.5
             readonly property real edgeFade:
-                (canScrollUp ? root.smoothFade(viewportY / 64) : 1) *
-                (canScrollDown ? root.smoothFade((lines.height - viewportY - line.height) / 88) : 1)
+                (canScrollUp ? root.smoothFade(viewportY / Math.max(1, root.edgeFadeTop)) : 1) *
+                (canScrollDown ? root.smoothFade((lines.height - viewportY - line.height) / Math.max(1, root.edgeFadeBottom)) : 1)
             readonly property int baseWeight: {
                 const w = Number(root.baseFont ? root.baseFont.weight : 500)
                 return isFinite(w) && w > 0 ? w : 500
@@ -468,7 +557,7 @@ Item {
                 y: line.interludeHeight
                 width: parent.width
                 height: parent.height - line.interludeHeight
-                opacity: line.isCurrent ? 1.0 : Math.max(0.68, 1.0 - Math.abs(line.index - (root.lyricsInfo.currentIndex || 0)) * 0.07)
+                opacity: line.isCurrent ? 1.0 : (root.unplayedOpacity >= 0 ? root.unplayedOpacity : Math.max(0.68, 1.0 - Math.abs(line.index - (root.lyricsInfo.currentIndex || 0)) * 0.07))
                 Behavior on opacity { enabled: root.liveMotion; NumberAnimation { duration: motion.slow; easing.type: Easing.OutCubic } }
 
             LyricLine {
@@ -497,7 +586,7 @@ Item {
                 // LyricLine 自己会按 paintPadding 内缩绘制，小字要跟主行同一条左基线，
                 // 否则短拼音会比中文更靠左探出去一截。
                 x: nativeLine.x + nativeLine.paintPadding
-                y: Math.round(line.mainHeight) + 3
+                y: (root.uniformRowSlot ? Math.round(line.rowSlotMainH) : Math.round(line.mainHeight)) + 3
                 width: Math.max(0, parent.width - 2 * nativeLine.paintPadding)
                 horizontalAlignment: root.alignLeft ? Text.AlignLeft : Text.AlignHCenter
                 text: line.secondaryText
@@ -506,6 +595,14 @@ Item {
                 color: root.secondaryColor
                 wrapMode: Text.Wrap
             }
+            }
+            Text {
+                id: slotMeasure
+                visible: false
+                width: Math.max(1, nativeLine.width - 2 * line.currentPx)
+                text: line.lineText
+                font: line.currentFont
+                wrapMode: Text.Wrap
             }
             TapHandler {
                 cursorShape: Qt.PointingHandCursor

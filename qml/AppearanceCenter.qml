@@ -12,6 +12,7 @@ Item {
     id: root
     HmStyle { id: style; dark: root.dark }
     HmMotion { id: motion }
+    HmAppearanceCatalog { id: catalog }
     required property EchoPluginContext plugin
     // 宿主同时按「plugin/context」契约注入页面上下文；显式声明避免注入时告警。
     property var context: null
@@ -54,9 +55,10 @@ Item {
     readonly property bool dark: root.plugin && root.plugin.dark === true
     // 嵌入宿主弹窗/面板时走平面模式：不再给设置分组套圆角玻璃卡片，只留细分隔线，直接铺在宿主白底上。
     readonly property bool flatSurface: root.embedded || root.hostPanel
-    readonly property color fg: root.dark ? style.textPrimary : "#211d20"
-    readonly property color sub: root.dark ? style.textSecondary : "#746d72"
+    readonly property color fg: style.palTextOnPage
+    readonly property color sub: style.palTextSecondaryOnPage
     readonly property color accentRed: style.accent
+    readonly property color accentText: style.accentText
     // 1.2.4 架构拆分：样式与动效对象供同目录 Center* 组件通过 host 属性读取。
     readonly property var uiStyle: style
     readonly property var uiMotion: motion
@@ -83,6 +85,17 @@ Item {
     property string presetDeleteId: ""
     property string presetOverwriteId: ""
     property string presetRenameId: ""
+    // 批次 2（实验版 D）：预设文本码导出 / 导入（纯 QML，复用 huawei.preset-write 清洗入库，不新增权限）。
+    property bool presetCodeOpen: false
+    property string presetExportCode: ""
+    property string presetExportLabel: ""
+    property string presetImportText: ""
+    property string presetCodeMessage: ""
+    // 1.2.5 · S5/ A3：文本码导入前预览 + 导入前回滚快照（纯内存，不新增权限；关闭外观中心即释放）。
+    property var presetPendingImport: null
+    property string presetPendingPreview: ""
+    property var presetImportRollback: null
+    property string presetRollbackLabel: ""
     property string highlightKey: ""
     property string searchQuery: ""
     property int searchIndex: 0
@@ -93,30 +106,11 @@ Item {
     readonly property string activeCustomPreset: root.detectCustomPreset()
     readonly property string designPreset: root.detectDesignPreset()
     readonly property string lyricPreset: root.detectLyricPreset()
-    readonly property var designPresets: ({
-        // 1.2.4 修订 · 整套预设与宿主 0.1.17 标准项成对：背景遮罩 / 窗口透明度 / 窗口毛玻璃 / 弹出层毛玻璃一起写入，
-        // 套用后宿主「主题设置」里的值与预设一致；深浅色模式不归预设管，保留用户当前选择。
-        huawei: {
-            theme: { redGlow: 45, brand: true, backgroundShade: 0, transparency: 0, windowFrosted: false, floatingFrosted: false },
-            skin: { matteTint: true, coverTilt: true, performanceMode: "auto" }
-        },
-        minimal: {
-            theme: { redGlow: 20, brand: false, backgroundShade: 0, transparency: 20, windowFrosted: true, floatingFrosted: true },
-            skin: { matteTint: true, coverTilt: false, performanceMode: "auto" }
-        },
-        saver: {
-            theme: { redGlow: 12, brand: false, backgroundShade: 30, transparency: 0, windowFrosted: false, floatingFrosted: false },
-            skin: { matteTint: true, coverTilt: false, performanceMode: "saver" }
-        }
-    })
-    readonly property var lyricPresets: ({
-        standard: { lyricScale: 120, lyricGap: 130, lyricWeight: 500, lyricLetterSpacing: 0 },
-        soft: { lyricScale: 114, lyricGap: 145, lyricWeight: 400, lyricLetterSpacing: 0.5 },
-        compact: { lyricScale: 108, lyricGap: 110, lyricWeight: 500, lyricLetterSpacing: -0.3 }
-    })
+    readonly property var designPresets: catalog.designPresets
+    readonly property var lyricPresets: catalog.lyricPresets
 
     // 1.2.3 · 生态融合：宿主联动页数据（插件侧联动偏好 + 宿主设置实时读写/观察）。
-    property var linkPrefs: ({ coverFallback: true, appIcon: false, hostGlassLink: false })
+    property var linkPrefs: ({ coverFallback: true, hostGlassLink: false })
     property var linkState: ({ support: {}, granted: {}, active: {}, message: "" })
     property bool linkBusy: false
     property var hostPrefs: ({ playback: {}, shell: {}, appearance: {}, lyrics: {}, mini: {}, desktop: {} })
@@ -217,7 +211,7 @@ Item {
         if (look.useCoverColor === true || look.followCoverColor === true)
             return root.coverAccent
         const own = root.hostLyricCustom(["textColor", "playedColor"], "#ffffff")
-        return own.length > 0 ? own : (root.dark ? "#ffffff" : "#211d1e")
+        return own.length > 0 ? own : (root.dark ? style.textStrong : style.palTextOnPage)
     }
     readonly property color lyricUnplayedSwatch: {
         const look = root.hostPrefs && root.hostPrefs.lyrics ? root.hostPrefs.lyrics : ({})
@@ -248,6 +242,9 @@ Item {
             return "#ffffff"
         }
     }
+    // 1.2.5 · 歌词自定义配色的对比度守门：以播放页底色为参照，
+    // 色块太接近底色时在设置项里就地提示（不强制改、不改写用户选择）。
+    readonly property color colorGuardBase: root.dark ? "#1a1a1c" : "#f2f2f4"
 
     function applySnapshot(res) {
         if (!res)
@@ -402,12 +399,14 @@ Item {
         const g = root.linkState && root.linkState.granted ? root.linkState.granted : {}
         return g[key] !== false
     }
+    // 1.2.5 · 浮层材质：宿主 0.1.18 修复卸载闪退后恢复，只认宿主是否开放 setOverride 接口。
+    function hostGlassApiReady() {
+        return !!(root.linkState && root.linkState.hostGlassApi === true)
+    }
 
     function linkUsable(key) {
         if (key === "coverFallback")
             return root.linkSupported("cover") && root.linkGranted("cover")
-        if (key === "appIcon")
-            return root.linkSupported("appIcons") && root.linkGranted("appIcons")
         if (key === "hostGlassLink")
             return root.linkSupported("appearance") && root.linkGranted("appearance")
         return false
@@ -419,21 +418,17 @@ Item {
                 return qsTr("未授权：请在插件管理 → 插件授权中允许")
             if (!root.linkSupported("cover"))
                 return qsTr("当前宿主未开放封面兜底接口")
-        } else if (key === "appIcon") {
-            if (!root.linkGranted("appIcons"))
-                return qsTr("未授权：请在插件管理 → 插件授权中允许")
-            if (!root.linkSupported("appIcons"))
-                return qsTr("当前宿主未开放应用图标接口")
         } else if (key === "hostGlassLink") {
+            // 宿主接口在、但未授权时，要指出下一步动作而不是笼统说「宿主未开放」。
+            if (!root.hostGlassApiReady())
+                return qsTr("当前宿主未开放浮层材质覆盖")
             if (!root.linkGranted("appearance"))
                 return qsTr("未授权：请在插件管理 → 插件授权中允许")
-            if (!root.linkSupported("appearance"))
-                return qsTr("当前宿主未开放浮层材质覆盖")
         }
         return okText
     }
     function linkSupportKey(key) {
-        return key === "coverFallback" ? "cover" : (key === "appIcon" ? "appIcons" : "appearance")
+        return key === "coverFallback" ? "cover" : "appearance"
     }
     function linkActive(key) {
         const a = root.linkState && root.linkState.active ? root.linkState.active : {}
@@ -444,6 +439,8 @@ Item {
     }
     function linkStateLabel(key, label) {
         const sk = root.linkSupportKey(key)
+        if (key === "hostGlassLink" && !root.hostGlassApiReady())
+            return label + qsTr("：不支持")
         if (!root.linkSupported(sk))
             return label + qsTr("：不支持")
         if (!root.linkGranted(sk))
@@ -457,7 +454,6 @@ Item {
     function linkStatusSummary() {
         return [
             root.linkStateLabel("coverFallback", qsTr("封面兜底")),
-            root.linkStateLabel("appIcon", qsTr("应用图标")),
             root.linkStateLabel("hostGlassLink", qsTr("浮层材质"))
         ].join(" · ")
     }
@@ -610,8 +606,8 @@ Item {
             transparency: Math.round(Number(root.tv("transparency", 0))),
             windowFrosted: root.tv("windowFrosted", false) === true,
             floatingFrosted: root.tv("floatingFrosted", false) === true,
-            matteTint: root.sv("matteTint", true) !== false,
             coverTilt: root.sv("coverTilt", true) === true,
+            coverAccentOn: root.sv("coverAccentOn", false) === true,
             performanceMode: String(root.sv("performanceMode", "auto"))
         }
         const keys = ["huawei", "minimal", "saver"]
@@ -623,7 +619,8 @@ Item {
                 && Math.round(Number(p.theme.transparency || 0)) === cur.transparency
                 && (p.theme.windowFrosted === true) === cur.windowFrosted
                 && (p.theme.floatingFrosted === true) === cur.floatingFrosted
-                && p.skin.matteTint === cur.matteTint && p.skin.coverTilt === cur.coverTilt
+                && p.skin.coverTilt === cur.coverTilt
+                && (p.skin.coverAccentOn === true) === cur.coverAccentOn
                 && String(p.skin.performanceMode) === cur.performanceMode)
                 return keys[i]
         }
@@ -707,12 +704,12 @@ Item {
     }
     function resetThemePage() {
         root.captureUndo(qsTr("已恢复主题氛围默认，可撤销"))
-        root.patch("theme", root.hostStandardTheme ? { redGlow: 45, brand: true } : { redGlow: 45, brand: true, colorMode: "default", backgroundShade: 0 })
+        root.patch("theme", root.hostStandardTheme ? { redGlow: 45, brand: true } : { redGlow: 45, brand: true, colorMode: "inherit", backgroundShade: 0 })
     }
     function resetPlayerPage() {
         root.captureUndo(qsTr("已恢复播放页与歌词默认，可撤销"))
         root.patch("skin", {
-            matteTint: true, coverTilt: true, wheel: true,
+            coverTilt: true, coverAccentOn: false, wheel: true,
             lyricScale: 120, lyricGap: 130, lyricWeight: 500, lyricLetterSpacing: 0,
             uiFontFamily: "", lyricSecondaryColor: "", lyricSecondaryUseCover: false
         })
@@ -729,15 +726,15 @@ Item {
                 redGlow: Math.round(Number(root.tv("redGlow", 45))),
                 brand: root.tv("brand", true) === true,
                 // 0.1.17 标准项随预设一起存取，套用预设时外观模式与遮罩一并还原。
-                colorMode: String(root.tv("colorMode", "default")),
+                colorMode: String(root.tv("colorMode", "inherit")),
                 backgroundShade: Math.round(Number(root.tv("backgroundShade", 0))),
                 transparency: Math.round(Number(root.tv("transparency", 0))),
                 windowFrosted: root.tv("windowFrosted", false) === true,
                 floatingFrosted: root.tv("floatingFrosted", false) === true
             },
             skin: {
-                matteTint: root.sv("matteTint", true) !== false,
-                coverTilt: root.sv("coverTilt", true) === true,
+                    coverTilt: root.sv("coverTilt", true) === true,
+                coverAccentOn: root.sv("coverAccentOn", false) === true,
                 wheel: root.sv("wheel", true) !== false,
                 lyricScale: Math.round(Number(root.sv("lyricScale", 120))),
                 lyricGap: Math.round(Number(root.sv("lyricGap", 130))),
@@ -788,7 +785,7 @@ Item {
             root.presetsLoaded = true
         })
     }
-    function writePresets(list, okMessage, clearName) {
+    function writePresets(list, okMessage, clearName, fromCode, fromRollback) {
         if (root.presetBusy)
             return
         root.presetBusy = true
@@ -805,8 +802,23 @@ Item {
                 if (clearName === true)
                     root.presetName = ""
                 root.presetMessage = okMessage || ""
+                if (fromCode === true) {
+                    root.presetCodeMessage = okMessage || ""
+                    root.presetImportText = ""
+                    root.presetPendingImport = null
+                    root.presetPendingPreview = ""
+                }
+                if (fromRollback === true) {
+                    root.presetCodeMessage = okMessage || ""
+                    root.presetImportRollback = null
+                    root.presetRollbackLabel = ""
+                }
                 if (root.customPresets.length > 0) root.presetListOpen = true
             } else {
+                if (fromCode === true)
+                    root.presetCodeMessage = qsTr("预设保存失败，请稍后重试。")
+                if (fromRollback === true)
+                    root.presetCodeMessage = qsTr("回滚失败，请稍后重试。")
                 root.presetMessage = qsTr("预设保存失败，请稍后重试。")
             }
         })
@@ -1013,7 +1025,6 @@ Item {
             qsTr("红余光 ") + String(Math.round(Number(p.theme.redGlow) || 0)),
             p.theme.brand === true ? qsTr("品牌开") : qsTr("品牌关"),
             qsTr("遮罩 ") + String(Math.round(Number(p.theme.backgroundShade) || 0)),
-            p.skin.matteTint === true ? qsTr("哑光") : qsTr("纯色"),
             p.skin.coverTilt === true ? qsTr("倾斜") : qsTr("无倾斜"),
             qsTr("字号 ") + String(Math.round(Number(p.skin.lyricScale) || 120)) + "%",
             modeLabel
@@ -1025,45 +1036,249 @@ Item {
         return parts.join(" · ")
     }
 
+    // ── 批次 2（实验版 D）：预设文本码编解码（HM1. + URL-safe Base64(UTF-8 JSON)）──
+    function utf8Bytes(str) {
+        const enc = encodeURIComponent(String(str == null ? "" : str))
+        const out = []
+        let i = 0
+        while (i < enc.length) {
+            if (enc.charAt(i) === "%") {
+                out.push(parseInt(enc.substr(i + 1, 2), 16) & 0xff)
+                i += 3
+            } else {
+                out.push(enc.charCodeAt(i) & 0xff)
+                i += 1
+            }
+        }
+        return out
+    }
+    function utf8FromBytes(bytes) {
+        let esc = ""
+        for (let i = 0; i < bytes.length; i++) {
+            const h = (bytes[i] & 0xff).toString(16).toUpperCase()
+            esc += "%" + (h.length < 2 ? "0" : "") + h
+        }
+        return decodeURIComponent(esc)
+    }
+    function base64UrlEncode(bytes) {
+        const tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        let out = ""
+        for (let i = 0; i < bytes.length; i += 3) {
+            const b0 = bytes[i] & 0xff
+            const b1 = i + 1 < bytes.length ? (bytes[i + 1] & 0xff) : 0
+            const b2 = i + 2 < bytes.length ? (bytes[i + 2] & 0xff) : 0
+            out += tbl.charAt(b0 >> 2) + tbl.charAt(((b0 & 3) << 4) | (b1 >> 4))
+            if (i + 1 < bytes.length) out += tbl.charAt(((b1 & 15) << 2) | (b2 >> 6))
+            if (i + 2 < bytes.length) out += tbl.charAt(b2 & 63)
+        }
+        return out
+    }
+    function base64UrlDecode(text) {
+        const tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        const s = String(text || "").replace(/\s+/g, "").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
+        if (!s || s.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(s))
+            return []
+        const out = []
+        for (let i = 0; i < s.length; i += 4) {
+            const n0 = tbl.indexOf(s.charAt(i))
+            const n1 = i + 1 < s.length ? tbl.indexOf(s.charAt(i + 1)) : 0
+            const n2 = i + 2 < s.length ? tbl.indexOf(s.charAt(i + 2)) : 0
+            const n3 = i + 3 < s.length ? tbl.indexOf(s.charAt(i + 3)) : 0
+            out.push(((n0 << 2) | (n1 >> 4)) & 0xff)
+            if (i + 2 < s.length) out.push((((n1 & 15) << 4) | (n2 >> 2)) & 0xff)
+            if (i + 3 < s.length) out.push((((n2 & 3) << 6) | n3) & 0xff)
+        }
+        return out
+    }
+    function cleanCodePresetName(value) {
+        return String(value == null ? "" : value).replace(/\s+/g, " ").trim().slice(0, 24)
+    }
+    function encodePresetCode(preset) {
+        if (!preset || !preset.theme || !preset.skin)
+            return ""
+        const payload = {
+            v: 1,
+            name: cleanCodePresetName(preset.name) || qsTr("分享预设"),
+            theme: preset.theme,
+            skin: preset.skin
+        }
+        return "HM1." + base64UrlEncode(utf8Bytes(JSON.stringify(payload)))
+    }
+    function decodePresetCode(text) {
+        let s = String(text || "").replace(/\s+/g, "")
+        if (s.indexOf("HM1.") === 0 || s.indexOf("HM1:") === 0)
+            s = s.slice(4)
+        if (!s || s.length > 16000)
+            return null
+        try {
+            const obj = JSON.parse(utf8FromBytes(base64UrlDecode(s)))
+            if (!obj || typeof obj !== "object" || !obj.theme || typeof obj.theme !== "object" || !obj.skin || typeof obj.skin !== "object")
+                return null
+            return obj
+        } catch (e) {
+            return null
+        }
+    }
+    function exportPresetToCode(preset) {
+        const code = encodePresetCode(preset)
+        root.presetCodeOpen = true
+        if (!code) {
+            root.presetCodeMessage = qsTr("导出失败：预设数据不完整。")
+            return
+        }
+        root.presetExportCode = code
+        root.presetExportLabel = qsTr("导出预设：") + String(preset.name || "")
+        root.presetCodeMessage = ""
+    }
+    function exportCurrentToCode() {
+        if (root.applyingPreset || root.presetBusy)
+            return
+        const snap = root.presetSnapshot()
+        exportPresetToCode({
+            name: cleanCodePresetName(root.presetName) || qsTr("当前组合"),
+            theme: snap.theme,
+            skin: snap.skin
+        })
+    }
+    function availablePresetName(base) {
+        const list = root.customPresets || []
+        const used = {}
+        for (let i = 0; i < list.length; i++)
+            used[String(list[i].name || "")] = true
+        const clean = cleanCodePresetName(base) || qsTr("导入预设")
+        if (!used[clean])
+            return clean
+        let n = 2
+        while (n < 100) {
+            const tail = " " + n
+            const candidate = (clean.slice(0, Math.max(1, 24 - tail.length)) + tail).slice(0, 24)
+            if (!used[candidate])
+                return candidate
+            n += 1
+        }
+        return (qsTr("导入预设 ") + Date.now()).slice(0, 24)
+    }
+    function presetChangeItems(theme, skin) {
+        const cur = root.presetSnapshot()
+        const defs = [
+            ["theme", "redGlow", qsTr("顶部红光")],
+            ["theme", "brand", qsTr("品牌柔光")],
+            ["theme", "colorMode", qsTr("外观模式")],
+            ["theme", "backgroundShade", qsTr("背景遮罩")],
+            ["theme", "transparency", qsTr("窗口通透")],
+            ["theme", "windowFrosted", qsTr("窗口毛玻璃")],
+            ["theme", "floatingFrosted", qsTr("浮层毛玻璃")],
+            ["skin", "coverTilt", qsTr("封面倾斜")],
+            ["skin", "coverAccentOn", qsTr("封面副色点缀")],
+            ["skin", "wheel", qsTr("滚轮切歌")],
+            ["skin", "lyricScale", qsTr("歌词字号")],
+            ["skin", "lyricGap", qsTr("歌词行距")],
+            ["skin", "lyricWeight", qsTr("歌词字重")],
+            ["skin", "lyricLetterSpacing", qsTr("歌词字距")],
+            ["skin", "uiFontFamily", qsTr("界面字体")],
+            ["skin", "lyricSecondaryColor", qsTr("歌词副行颜色")],
+            ["skin", "lyricSecondaryUseCover", qsTr("副行跟随封面")],
+            ["skin", "performanceMode", qsTr("性能模式")]
+        ]
+        const out = []
+        for (let i = 0; i < defs.length; i++) {
+            const d = defs[i]
+            const src = d[0] === "theme" ? theme : skin
+            if (!src || !Object.prototype.hasOwnProperty.call(src, d[1]))
+                continue
+            if (!root.presetValuesEqual(cur[d[0]][d[1]], src[d[1]]))
+                out.push(d[2])
+        }
+        return out
+    }
+    function buildImportPreview(name, obj) {
+        const changed = root.presetChangeItems(obj.theme, obj.skin)
+        const count = (root.customPresets || []).length
+        let text = qsTr("将新增预设「") + name + qsTr("」（") + String(count) + qsTr(" → ") + String(count + 1)
+            + qsTr(" / 6），只入列表不会自动应用。")
+        text += changed.length > 0
+            ? (qsTr("相对当前设置会改：") + changed.join(qsTr("、")))
+            : qsTr("内容与当前设置一致。")
+        return text
+    }
+    function clearImportPreview() {
+        root.presetPendingImport = null
+        root.presetPendingPreview = ""
+    }
+    function cancelImportPreview() {
+        root.clearImportPreview()
+        root.presetCodeMessage = ""
+    }
+    function importPresetFromCode(rawText) {
+        if (root.presetBusy || root.applyingPreset)
+            return
+        if (!root.presetsLoaded) {
+            root.presetCodeOpen = true
+            root.presetCodeMessage = qsTr("预设列表尚未加载完成，请稍后再试。")
+            return
+        }
+        const obj = decodePresetCode(rawText)
+        root.presetCodeOpen = true
+        if (!obj) {
+            root.clearImportPreview()
+            root.presetCodeMessage = qsTr("文本码无法识别，请确认完整粘贴且以 HM1. 开头。")
+            return
+        }
+        const list = (root.customPresets || []).slice()
+        if (list.length >= 6) {
+            root.clearImportPreview()
+            root.presetCodeMessage = qsTr("最多保存 6 个预设，请先删除一个旧预设。")
+            return
+        }
+        const name = root.availablePresetName(obj.name)
+        root.presetPendingImport = { name: name, theme: obj.theme, skin: obj.skin }
+        root.presetPendingPreview = root.buildImportPreview(name, obj)
+        root.presetCodeMessage = qsTr("请核对下方导入预览，再点「确认导入」。")
+    }
+    function rollbackPresetImport() {
+        if (root.presetBusy || root.applyingPreset || !root.presetImportRollback)
+            return
+        root.writePresets(root.presetImportRollback, qsTr("已回滚本次导入，预设列表恢复到导入前。"), false, false, true)
+    }
+    function confirmImportPresetCode() {
+        if (root.presetBusy || root.applyingPreset || !root.presetPendingImport)
+            return
+        if (!root.presetsLoaded) {
+            root.presetCodeMessage = qsTr("预设列表尚未加载完成，请稍后再试。")
+            return
+        }
+        const list = (root.customPresets || []).slice()
+        if (list.length >= 6) {
+            root.presetCodeMessage = qsTr("最多保存 6 个预设，请先删除一个旧预设。")
+            return
+        }
+        const pending = root.presetPendingImport
+        const name = root.availablePresetName(pending.name)
+        // 回滚快照：导入前的完整预设列表深拷贝，确认导入成功后仍可一键还原。
+        root.presetImportRollback = list.map(function (p) {
+            return {
+                id: String(p && p.id || ""),
+                name: String(p && p.name || ""),
+                theme: Object.assign({}, p && p.theme || {}),
+                skin: Object.assign({}, p && p.skin || {})
+            }
+        })
+        root.presetRollbackLabel = qsTr("已导入预设「") + name + qsTr("」，可一键回滚")
+        list.push({
+            id: "preset-" + Date.now() + "-imp",
+            name: name,
+            theme: pending.theme,
+            skin: pending.skin
+        })
+        root.presetDeleteId = ""
+        root.presetOverwriteId = ""
+        root.presetRenameId = ""
+        writePresets(list, qsTr("已从文本码导入预设「") + name + qsTr("」"), false, true)
+    }
+
     // ── 1.2.4 · 设置项搜索：只在多页（完整四页）入口显示 ──
     function settingRows() {
-        return [
-            { key: "designPreset", tab: 0, title: qsTr("一键套用预设"), subtitle: qsTr("华为默认 / 通透极简 / 省电低调"), keywords: qsTr("主题 预设 整套 华为默认 通透 省电") },
-            { key: "customPresets", tab: 0, title: qsTr("我的预设"), subtitle: qsTr("保存并应用主题、播放页与性能组合"), keywords: qsTr("预设 自定义 保存 应用 删除 覆盖 改名 重命名 复制 副本 缩略 色点") },
-            { key: "colorMode", tab: 0, title: qsTr("深浅色模式"), subtitle: qsTr("主题默认 / 跟随软件设置 / 浅色 / 深色"), keywords: qsTr("深浅色 深色 浅色 暗色 日间 夜间 模式") },
-            { key: "backgroundShade", tab: 0, title: qsTr("背景遮罩"), subtitle: qsTr("主界面与播放页背景压暗程度"), keywords: qsTr("遮罩 压暗 背景 变暗 加深") },
-            { key: "redGlow", tab: 0, title: qsTr("华为红余光"), subtitle: qsTr("主题页顶部红色光晕强度"), keywords: qsTr("红光 光晕 余光 主题") },
-            { key: "brand", tab: 0, title: qsTr("品牌水印"), subtitle: qsTr("显示侧栏品牌图标与字标"), keywords: qsTr("侧栏 品牌 图标 字标") },
-            { key: "matteTint", tab: 1, title: qsTr("专辑哑光变色"), subtitle: qsTr("跟随当前专辑主色的低饱和哑光底色"), keywords: qsTr("播放页 底色 封面 哑光") },
-            { key: "coverAccentOn", tab: 1, title: qsTr("封面副色点缀"), subtitle: qsTr("用封面副色点缀进度条光晕与收藏心"), keywords: qsTr("封面 副色 取色 点缀 光晕 收藏") },
-            { key: "coverTilt", tab: 1, title: qsTr("封面倾斜与按压反馈"), subtitle: qsTr("封面的轻微倾斜与按压手感"), keywords: qsTr("封面 倾斜 按压 视差") },
-            { key: "wheel", tab: 1, title: qsTr("滚轮手势"), subtitle: qsTr("封面上下切歌，进度条快退 / 快进 5 秒"), keywords: qsTr("滚轮 鼠标 手势 切歌") },
-            { key: "lyricPosition", tab: 1, title: qsTr("歌词位置"), subtitle: qsTr("调节歌词在页面中的垂直位置"), keywords: qsTr("歌词 位置 垂直居中 对齐") },
-            { key: "hidePassed", tab: 1, title: qsTr("隐藏已播放"), subtitle: qsTr("只显示当前与后续歌词"), keywords: qsTr("歌词 已播放 隐藏") },
-            { key: "lyricSecondaryColor", tab: 1, title: qsTr("副行颜色"), subtitle: qsTr("译文、音译等副行颜色"), keywords: qsTr("歌词 译文 音译 颜色") },
-            { key: "lyricPlayedColor", tab: 1, title: qsTr("已播字色"), subtitle: qsTr("歌曲已播放部分与逐字高亮"), keywords: qsTr("歌词 已播 字色 颜色") },
-            { key: "lyricUnplayedColor", tab: 1, title: qsTr("未播字色"), subtitle: qsTr("未播放歌词的颜色"), keywords: qsTr("歌词 未播 字色 颜色") },
-            { key: "lyricPreset", tab: 1, title: qsTr("排版预设"), subtitle: qsTr("标准 / 柔和 / 紧凑"), keywords: qsTr("歌词 排版 预设 字号 行距") },
-            { key: "lyricScale", tab: 1, title: qsTr("歌词字号"), subtitle: qsTr("调节歌词文字大小"), keywords: qsTr("歌词 字号 大小") },
-            { key: "lyricGap", tab: 1, title: qsTr("歌词行距"), subtitle: qsTr("调节歌词行与行之间的距离"), keywords: qsTr("歌词 行距 间距") },
-            { key: "lyricWeight", tab: 1, title: qsTr("歌词字重"), subtitle: qsTr("常规 / 中等 / 半粗 / 粗体"), keywords: qsTr("歌词 字重 粗细 字体") },
-            { key: "lyricLetterSpacing", tab: 1, title: qsTr("歌词字距"), subtitle: qsTr("紧凑 / 标准 / 宽松 / 更宽"), keywords: qsTr("歌词 字距 间距") },
-            { key: "uiFontFamily", tab: 1, title: qsTr("播放页 / 歌词字族"), subtitle: qsTr("鸿蒙、雅黑、思源或系统字体"), keywords: qsTr("字体 字族 播放页 歌词") },
-            { key: "performanceMode", tab: 2, title: qsTr("性能档位"), subtitle: qsTr("自动 / 流畅 / 省电"), keywords: qsTr("性能 流畅 省电 自动 帧率 动态 音质") },
-            { key: "volumeFade", tab: 3, title: qsTr("音量渐变"), subtitle: qsTr("宿主音量调整渐变开关"), keywords: qsTr("音量 渐变 宿主") },
-            { key: "volumeFadeMs", tab: 3, title: qsTr("渐变时长"), subtitle: qsTr("音量渐变持续时间"), keywords: qsTr("音量 渐变 时长 毫秒") },
-            { key: "motionEnabled", tab: 3, title: qsTr("全局动效"), subtitle: qsTr("宿主全局动画与过渡效果"), keywords: qsTr("动效 动画 减少动效") },
-            { key: "dynamicAlbumCover", tab: 3, title: qsTr("歌词动态封面"), subtitle: qsTr("播放时显示封面动效"), keywords: qsTr("歌词 动态 封面 宿主") },
-            { key: "enableScale", tab: 3, title: qsTr("歌词缩放动效"), subtitle: qsTr("当前歌词行轻微放大强调"), keywords: qsTr("歌词 缩放 动效") },
-            { key: "windowFrosted", tab: 3, title: qsTr("窗口毛玻璃"), subtitle: qsTr("主窗口背景模糊透出桌面（随主题保存）"), keywords: qsTr("毛玻璃 窗口 模糊 模糊透出") },
-            { key: "floatingFrosted", tab: 3, title: qsTr("弹出层毛玻璃"), subtitle: qsTr("弹层与菜单背景模糊（随主题保存）"), keywords: qsTr("毛玻璃 浮层 弹层 菜单 模糊") },
-            { key: "miniAlwaysOnTop", tab: 3, title: qsTr("迷你歌词置顶"), subtitle: qsTr("迷你歌词窗口保持在最前"), keywords: qsTr("迷你 歌词 置顶 窗口") },
-            { key: "desktopAlwaysOnTop", tab: 3, title: qsTr("桌面歌词置顶"), subtitle: qsTr("桌面歌词窗口保持在最前"), keywords: qsTr("桌面 歌词 置顶 窗口") },
-            { key: "coverFallback", tab: 3, title: qsTr("缺封面兜底·华为红"), subtitle: qsTr("缺封面时显示华为红图标"), keywords: qsTr("封面 兜底 缺封面 华为红") },
-            { key: "appIcon", tab: 3, title: qsTr("自定义应用图标"), subtitle: qsTr("替换窗口与托盘图标"), keywords: qsTr("应用 图标 托盘 窗口") },
-            { key: "hostGlassLink", tab: 3, title: qsTr("宿主浮层材质联动"), subtitle: qsTr("主题生效时微调浮层材质"), keywords: qsTr("浮层 材质 宿主 联动 毛玻璃") },
-            { key: "linkReset", tab: 3, title: qsTr("恢复默认联动"), subtitle: qsTr("重置封面兜底、应用图标与浮层材质联动"), keywords: qsTr("联动 恢复 默认 重置 复位 状态 封面 图标 材质") }
-        ]
+        return catalog.settingEntries
     }
     function filterSettings(query) {
         const q = String(query || "").trim().toLowerCase()
@@ -1074,7 +1289,8 @@ Item {
         const out = []
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i]
-            const hay = [row.title, row.subtitle, row.keywords].join(" ").toLowerCase()
+            // 1.2.5 · 索引里同时带拼音首字母与同义词（alias），中文、拼音、英文都能搜到。
+            const hay = [row.title, row.subtitle, row.keywords, row.alias].join(" ").toLowerCase()
             let ok = true
             for (let j = 0; j < tokens.length; j++) {
                 if (hay.indexOf(tokens[j]) < 0) { ok = false; break }
@@ -1303,7 +1519,7 @@ Item {
                 visible: false
                 gradient: Gradient {
                     GradientStop { position: 0; color: style.palAccentWashStrong }
-                    GradientStop { position: 1; color: "#00f04438" }
+                    GradientStop { position: 1; color: "#00e84026" }
                 }
             }
         }
@@ -1320,7 +1536,7 @@ Item {
             height: 200
             gradient: Gradient {
                 GradientStop { position: 0; color: style.palAccentWashStrong }
-                GradientStop { position: 1; color: "#00f04438" }
+                GradientStop { position: 1; color: "#00e84026" }
             }
         }
     }
@@ -1574,7 +1790,7 @@ Item {
                 width: parent.width
                 height: visible ? 40 : 0
                 radius: 12
-                color: root.dark ? "#1affffff" : "#0df04438"
+                color: root.dark ? "#1affffff" : "#0de84026"
                 border.width: 1
                 border.color: root.accentRed
                 Label {
@@ -1638,7 +1854,7 @@ Item {
                         height: 56
                         radius: 10
                         color: resultRow.selected || resultHover.containsMouse
-                               ? (root.dark ? "#18ffffff" : "#0df04438")
+                               ? (root.dark ? "#18ffffff" : "#0de84026")
                                : "transparent"
                         border.width: resultRow.activeFocus ? 1.5 : 0
                         border.color: root.accentRed
@@ -1727,1005 +1943,33 @@ Item {
                     : root.tabHeight
 
             // ── 0 主题氛围（theme 作用域，宿主主题页会同步显示） ──
-            Column {
+            AppearanceThemePage {
                 id: col0
-                visible: root.tab === 0
-                width: contentHost.width
-                y: 0
-                spacing: 12
-                Label {
-                    text: qsTr("整套主题预设")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "designPreset"
-                        icon: "icon-glow"
-                        title: qsTr("一键套用预设")
-                        subtitle: qsTr("主题氛围与播放页视觉联动应用，之后仍可逐项微调")
-                        options: [
-                            { value: "huawei", label: qsTr("华为默认") },
-                            { value: "minimal", label: qsTr("通透极简") },
-                            { value: "saver", label: qsTr("省电低调") }
-                        ]
-                        value: root.designPreset
-                        emptyLabel: qsTr("自定义")
-                        onPick: function (next) { root.applyDesignPreset(next) }
-                    }
-                }
-                Item {
-                    width: parent.width
-                    height: 30
-                    Label {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("我的预设")
-                        color: root.sub
-                        font: root.hmFont(12, Theme.mediumWeight)
-                    }
-                    EchoSoftButton {
-                        id: presetListToggle
-                        visible: root.customPresets.length > 0
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        size: EchoControlSize.Small
-                        colors: Theme.floating
-                        text: (root.customPresets.length === 1 ? qsTr("已保存 1 个预设") : qsTr("已保存 %1 个预设").arg(root.customPresets.length)) + (root.presetListOpen ? qsTr("  ▴") : qsTr("  ▾"))
-                        Accessible.name: root.presetListOpen ? qsTr("收起已保存的预设") : qsTr("展开已保存的预设")
-                        onClicked: root.presetListOpen = !root.presetListOpen
-                    }
-                }
-                CenterCard {
-                    host: root
-                    id: customPresetCard
-                    settingKey: "customPresets"
-                    // 名称输入 + 保存当前组合
-                    Item {
-                        width: parent.width
-                        height: 36
-                        Rectangle {
-                            id: presetNameBox
-                            anchors.left: parent.left
-                            anchors.right: savePresetBtn.left
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 36
-                            radius: 6
-                            // 宿主原生输入框：静息 5% 墨色、聚焦 7% 墨色 + 华为红焦点描边。
-                            color: presetNameInput.activeFocus
-                                   ? (root.dark ? "#1affffff" : "#12000000")
-                                   : (root.dark ? "#0dffffff" : "#0d000000")
-                            border.width: presetNameInput.activeFocus ? 1.5 : 0
-                            border.color: root.accentRed
-                            Label {
-                                visible: root.presetName.length === 0
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
-                                anchors.right: parent.right
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: root.presetRenameId.length > 0 ? qsTr("输入新的预设名称，点右侧保存改名") : qsTr("给当前组合起个名字（可选）")
-                                color: root.sub
-                                elide: Text.ElideRight
-                                font: root.hmFont(12, Theme.regularWeight)
-                            }
-                            TextInput {
-                                id: presetNameInput
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
-                                anchors.right: parent.right
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                maximumLength: 24
-                                text: root.presetName
-                                color: root.fg
-                                selectionColor: root.accentRed
-                                selectedTextColor: "#ffffff"
-                                selectByMouse: true
-                                clip: true
-                                font: root.hmFont(13, Theme.mediumWeight)
-                                activeFocusOnTab: true
-                                Accessible.role: Accessible.EditableText
-                                Accessible.name: qsTr("预设名称")
-                                onTextChanged: if (root.presetName !== text) root.presetName = text
-                                Keys.onReturnPressed: root.saveCurrentPreset()
-                                Keys.onEnterPressed: root.saveCurrentPreset()
-                                Keys.onEscapePressed: {
-                                    if (root.presetRenameId.length > 0) {
-                                        root.presetRenameId = ""
-                                        root.presetName = ""
-                                        root.presetMessage = ""
-                                    }
-                                }
-                            }
-                        }
-                        EchoButton {
-                            id: savePresetBtn
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            colors: Theme.floating
-                            text: root.presetBusy ? qsTr("保存中…") : (root.presetRenameId.length > 0 ? qsTr("保存改名") : qsTr("保存当前"))
-                            enabled: !root.presetBusy && !root.applyingPreset
-                            Accessible.name: root.presetRenameId.length > 0 ? qsTr("保存修改后的预设名称") : qsTr("保存当前设为预设")
-                            onClicked: root.saveCurrentPreset()
-                        }
-                    }
-                    Label {
-                        visible: root.presetMessage.length > 0
-                        width: parent.width
-                        text: root.presetMessage
-                        color: root.accentRed
-                        wrapMode: Text.Wrap
-                        font: root.hmFont(11, Theme.mediumWeight)
-                    }
-                    Label {
-                        visible: root.customPresets.length === 0
-                        width: parent.width
-                        text: qsTr("还没有自定义预设。调好当前主题、播放页与性能后，点右侧「保存当前」。")
-                        color: root.sub
-                        wrapMode: Text.Wrap
-                        font: root.hmFont(12, Theme.regularWeight)
-                    }
-                    Column {
-                        id: presetListBlock
-                        visible: root.presetListOpen && root.customPresets.length > 0
-                        width: parent.width
-                        spacing: 0
-                        Repeater {
-                            model: root.customPresets
-                        delegate: Rectangle {
-                            id: presetRow
-                            required property var modelData
-                            required property int index
-                            readonly property bool active: String(modelData.id || "") === root.activeCustomPreset
-                            readonly property bool confirmingDelete: String(modelData.id || "") === root.presetDeleteId
-                            readonly property bool confirmingOverwrite: String(modelData.id || "") === root.presetOverwriteId
-                            readonly property bool renaming: String(modelData.id || "") === root.presetRenameId
-                            property int menuIndex: 0
-                            function menuLabel(i) {
-                                if (i === 0)
-                                    return presetRow.renaming ? qsTr("取消改名") : qsTr("改名")
-                                if (i === 1)
-                                    return qsTr("复制一份")
-                                if (i === 2)
-                                    return presetRow.confirmingOverwrite ? qsTr("确认覆盖") : qsTr("覆盖当前设置")
-                                return presetRow.confirmingDelete ? qsTr("确认删除") : qsTr("删除预设")
-                            }
-                            function menuTextColor(i) {
-                                if (i === 3)
-                                    return root.accentRed
-                                if (i === 2 && presetRow.confirmingOverwrite)
-                                    return root.accentRed
-                                return root.fg
-                            }
-                            function openPresetMenu() {
-                                if (root.presetBusy || root.applyingPreset)
-                                    return
-                                presetRow.menuIndex = 0
-                                presetMenu.open()
-                            }
-                            function runMenuAction(i) {
-                                if (root.presetBusy)
-                                    return
-                                if (i === 0) {
-                                    presetMenu.close()
-                                    root.startRenamePreset(presetRow.modelData)
-                                    return
-                                }
-                                if (i === 1) {
-                                    presetMenu.close()
-                                    root.duplicateCustomPreset(presetRow.modelData)
-                                    return
-                                }
-                                if (i === 2) {
-                                    if (root.applyingPreset)
-                                        return
-                                    const wasConfirm = presetRow.confirmingOverwrite
-                                    root.overwriteCustomPreset(presetRow.modelData)
-                                    if (wasConfirm)
-                                        presetMenu.close()
-                                    return
-                                }
-                                const wasDelete = presetRow.confirmingDelete
-                                root.deleteCustomPreset(String(presetRow.modelData.id || ""))
-                                if (wasDelete)
-                                    presetMenu.close()
-                            }
-                            width: parent.width
-                            // 收成单行 46px：名称 + 状态 + 「应用 / ⋯」，其余操作收进临时菜单，不再长期占掉两块设置行的视线。
-                            height: 46
-                            color: "transparent"
-                            Rectangle {
-                                visible: presetRow.active
-                                anchors.left: parent.left
-                                anchors.leftMargin: 1
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 3
-                                height: 16
-                                radius: 1.5
-                                color: root.accentRed
-                                opacity: 0.9
-                            }
-                            Row {
-                                id: presetNameRow
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
-                                anchors.right: presetActions.left
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                Label {
-                                    width: Math.min(implicitWidth, presetNameRow.width - (currentBadge.visible ? currentBadge.width + presetNameRow.spacing : 0))
-                                    text: String(presetRow.modelData.name || "")
-                                    color: root.fg
-                                    elide: Text.ElideRight
-                                    font: root.hmFont(13, Theme.mediumWeight)
-                                }
-                                Rectangle {
-                                    id: currentBadge
-                                    visible: presetRow.active
-                                    width: 34
-                                    height: 18
-                                    radius: 9
-                                    color: Qt.rgba(root.accentRed.r, root.accentRed.g, root.accentRed.b, 0.10)
-                                    border.width: 1
-                                    border.color: Qt.rgba(root.accentRed.r, root.accentRed.g, root.accentRed.b, 0.42)
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: qsTr("当前")
-                                        color: root.accentRed
-                                        font: root.hmFont(9, Theme.mediumWeight)
-                                    }
-                                }
-                            }
-                            Row {
-                                id: presetActions
-                                anchors.right: parent.right
-                                anchors.rightMargin: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                EchoSoftButton {
-                                    id: applyPresetBtn
-                                    visible: !presetRow.active
-                                    size: EchoControlSize.Compact
-                                    colors: Theme.floating
-                                    text: qsTr("应用")
-                                    enabled: !presetRow.active && !root.presetBusy && !root.applyingPreset
-                                    Accessible.name: qsTr("应用预设") + " " + String(presetRow.modelData.name || "")
-                                    onClicked: root.applyCustomPreset(presetRow.modelData)
-                                }
-                                EchoSoftButton {
-                                    id: presetMoreBtn
-                                    size: EchoControlSize.Compact
-                                    colors: Theme.floating
-                                    text: "⋯"
-                                    leftPadding: 8
-                                    rightPadding: 8
-                                    implicitWidth: 32
-                                    enabled: !root.presetBusy && !root.applyingPreset
-                                    Accessible.name: qsTr("预设更多操作") + " " + String(presetRow.modelData.name || "")
-                                    onClicked: {
-                                        if (presetMenu.opened)
-                                            presetMenu.close()
-                                        else
-                                            presetRow.openPresetMenu()
-                                    }
-                                    Keys.onPressed: function (event) {
-                                        if (!presetMenu.opened) {
-                                            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                event.accepted = true
-                                                presetRow.openPresetMenu()
-                                            }
-                                            return
-                                        }
-                                        if (event.key === Qt.Key_Down) {
-                                            event.accepted = true
-                                            presetRow.menuIndex = (presetRow.menuIndex + 1) % 4
-                                        } else if (event.key === Qt.Key_Up) {
-                                            event.accepted = true
-                                            presetRow.menuIndex = (presetRow.menuIndex + 3) % 4
-                                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                            event.accepted = true
-                                            presetRow.runMenuAction(presetRow.menuIndex)
-                                        } else if (event.key === Qt.Key_Escape) {
-                                            event.accepted = true
-                                            presetMenu.close()
-                                        }
-                                    }
-                                }
-                            }
-                            Rectangle {
-                                visible: presetRow.index < root.customPresets.length - 1
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.leftMargin: 12
-                                anchors.bottom: parent.bottom
-                                height: 1
-                                color: root.dark ? "#12ffffff" : "#0e000000"
-                            }
-                            Popup {
-                                id: presetMenu
-                                parent: presetRow
-                                x: presetRow.width - width
-                                y: presetRow.height + 4
-                                width: 176
-                                padding: 6
-                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-                                background: Rectangle {
-                                    radius: 10
-                                    color: root.dark ? "#262629" : "#ffffff"
-                                    border.width: 1
-                                    border.color: root.dark ? "#2bffffff" : "#1a000000"
-                                }
-                                contentItem: Column {
-                                    width: presetMenu.availableWidth
-                                    spacing: 2
-                                    Repeater {
-                                        model: [0, 1, 2, 3]
-                                        delegate: Rectangle {
-                                            id: presetMenuOpt
-                                            required property int modelData
-                                            required property int index
-                                            readonly property bool current: presetRow.menuIndex === index
-                                            width: parent ? parent.width : 0
-                                            height: 34
-                                            radius: 7
-                                            color: presetMenuOpt.current
-                                                   ? (root.dark ? "#28ffffff" : "#12000000")
-                                                   : (presetMenuOptHover.containsMouse ? (root.dark ? "#12ffffff" : "#08000000") : "transparent")
-                                            Accessible.role: Accessible.Button
-                                            Accessible.name: presetRow.menuLabel(presetMenuOpt.modelData)
-                                            Accessible.onPressAction: presetRow.runMenuAction(presetMenuOpt.modelData)
-                                            Label {
-                                                anchors.left: parent.left
-                                                anchors.leftMargin: 10
-                                                anchors.right: parent.right
-                                                anchors.rightMargin: 10
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: presetRow.menuLabel(presetMenuOpt.modelData)
-                                                color: presetRow.menuTextColor(presetMenuOpt.modelData)
-                                                elide: Text.ElideRight
-                                                font: root.hmFont(12, presetMenuOpt.modelData === 2 && presetRow.confirmingOverwrite || presetMenuOpt.modelData === 3 && presetRow.confirmingDelete ? Theme.semiboldWeight : Theme.regularWeight)
-                                            }
-                                            MouseArea {
-                                                id: presetMenuOptHover
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onEntered: presetRow.menuIndex = presetMenuOpt.index
-                                                onClicked: presetRow.runMenuAction(presetMenuOpt.modelData)
-                                            }
-                                        }
-                                    }
-                                }
-                                onOpened: presetRow.menuIndex = 0
-                                onClosed: {
-                                    const pid = String(presetRow.modelData.id || "")
-                                    if (root.presetDeleteId === pid)
-                                        root.presetDeleteId = ""
-                                    if (root.presetOverwriteId === pid)
-                                        root.presetOverwriteId = ""
-                                }
-                            }
-                        }
-                        }
-                    }
-                }
-                Label {
-                    visible: !root.hostStandardTheme
-                    text: qsTr("外观模式与遮罩 · 随主题保存")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    visible: !root.hostStandardTheme
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "colorMode"
-                        icon: "icon-sun"
-                        title: qsTr("深浅色模式")
-                        subtitle: qsTr("默认使用主题深色，也可跟随软件设置或强制浅 / 深色")
-                        options: [
-                            { value: "default", label: qsTr("主题默认") },
-                            { value: "inherit", label: qsTr("跟随设置") },
-                            { value: "system", label: qsTr("跟随系统") },
-                            { value: "light", label: qsTr("浅色") },
-                            { value: "dark", label: qsTr("深色") }
-                        ]
-                        value: String(root.tv("colorMode", "default"))
-                        onPick: function (next) { root.patch("theme", { colorMode: next }) }
-                    }
-                    HmSlider {
-                        objectName: "setting-backgroundShade"
-                        highlighted: root.highlightKey === "backgroundShade"
-                        icon: "icon-opacity"
-                        title: qsTr("背景遮罩")
-                        value: Math.round(Number(root.tv("backgroundShade", 0)))
-                        from: 0
-                        to: 85
-                        step: 1
-                        titleColor: root.fg
-                        valueColor: root.sub
-                        dark: root.dark
-                        width: parent.width
-                        onCommit: function (v) { root.patch("theme", { backgroundShade: Math.round(v) }) }
-                    }
-                }
-                Label {
-                    text: qsTr("主题页 · 光感与品牌")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    HmSlider {
-                        objectName: "setting-redGlow"
-                        highlighted: root.highlightKey === "redGlow"
-                        icon: "icon-glow"
-                        title: qsTr("华为红余光")
-                        value: root.tv("redGlow", 45)
-                        titleColor: root.fg
-                        valueColor: root.sub
-                        dark: root.dark
-                        width: parent.width
-                        onCommit: function (v) { root.patch("theme", { redGlow: Math.round(v) }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "brand"
-                        icon: "icon-badge"
-                        title: qsTr("品牌水印")
-                        subtitle: qsTr("显示侧栏品牌图标与字标")
-                        checked: root.tv("brand", true) === true
-                        onToggle: function (v) { root.patch("theme", { brand: v }) }
-                    }
-                }
-                CenterResetButton {
-                    hostPanel: root.hostPanel
-                    dark: root.dark
-                    subColor: root.sub
-                    accentColor: root.accentRed
-                    motionFast: motion.fast
-                    fontFn: root.hmFont
-                    label: qsTr("恢复本页默认")
-                    onReset: root.resetThemePage()
-                }
+                hostRoot: root
+                uiStyle: style
+                uiMotion: motion
             }
 
-            // ── 1 播放页与歌词（skin 作用域，已合并为一页） ──
-            Column {
+            AppearancePlayerPage {
                 id: col1
-                visible: root.tab === 1
-                width: contentHost.width
-                y: 0
-                spacing: 12
-                Label {
-                    text: qsTr("播放页与歌词 · 封面、交互与排版")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterSwitch {
-                        host: root
-                        settingKey: "matteTint"
-                        icon: "icon-cover"
-                        title: qsTr("专辑哑光变色")
-                        subtitle: qsTr("跟随当前专辑主色的低饱和哑光底色")
-                        checked: root.sv("matteTint", true) !== false
-                        onToggle: function (v) { root.patch("skin", { matteTint: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "coverAccentOn"
-                        icon: "icon-cover"
-                        title: qsTr("封面副色点缀")
-                        subtitle: qsTr("用封面副色点缀进度条光晕与收藏心，页面主色仍是华为红")
-                        checked: root.sv("coverAccentOn", false) === true
-                        onToggle: function (v) { root.patch("skin", { coverAccentOn: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "coverTilt"
-                        icon: "icon-tilt"
-                        title: qsTr("封面倾斜与按压反馈")
-                        subtitle: qsTr("仅改变封面的轻微倾斜与按压手感，不叠加背景特效")
-                        checked: root.sv("coverTilt", true) === true
-                        onToggle: function (v) { root.patch("skin", { coverTilt: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "wheel"
-                        icon: "icon-mouse"
-                        title: qsTr("滚轮手势")
-                        subtitle: qsTr("封面区上下切歌，进度条快退 / 快进 5 秒")
-                        checked: root.sv("wheel", true) !== false
-                        onToggle: function (v) { root.patch("skin", { wheel: v }) }
-                    }
-                }
-                Label {
-                    text: qsTr("歌词显示")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    HmSlider {
-                        id: lyricPositionSlider
-                        objectName: "setting-lyricPosition"
-                        highlighted: root.highlightKey === "lyricPosition"
-                        icon: "icon-locate-red"
-                        title: qsTr("歌词位置")
-                        value: root.hostLyricAlign * 100
-                        from: 0
-                        to: 100
-                        step: 5
-                        suffix: "%"
-                        valueText: Math.round(lyricPositionSlider.live) === 50 ? qsTr("垂直居中") : ""
-                        titleColor: root.fg
-                        valueColor: root.sub
-                        dark: root.dark
-                        width: parent.width
-                        onCommit: function (v) { root.patchHost("lyrics", { alignPosition: Math.round(v) / 100 }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "hidePassed"
-                        icon: "icon-eye"
-                        title: qsTr("隐藏已播放")
-                        subtitle: qsTr("只显示当前与后续歌词")
-                        enabled: root.hostAvailable("lyrics", "hidePassedLines")
-                        checked: root.hostVal("lyrics", "hidePassedLines", false) === true
-                        onToggle: function (v) { root.patchHost("lyrics", { hidePassedLines: v }) }
-                    }
-                    CenterColorRow {
-                        host: root
-                        settingKey: "lyricSecondaryColor"
-                        icon: "icon-translate"
-                        title: qsTr("副行颜色")
-                        subtitle: qsTr("译文、音译等副行；默认沿用全局设置")
-                        swatch: root.lyricSecondarySwatch
-                        onReset: root.patch("skin", { lyricSecondaryColor: "", lyricSecondaryUseCover: false })
-                        onPick: lyricSecondaryPicker.open()
-                    }
-                    CenterColorRow {
-                        host: root
-                        settingKey: "lyricPlayedColor"
-                        icon: "icon-text-size"
-                        title: qsTr("已播字色")
-                        subtitle: qsTr("歌曲已播放部分与逐字高亮")
-                        swatch: root.lyricPlayedSwatch
-                        onReset: root.patchHost("lyrics", { useCoverColor: false, textColor: "#ffffff" })
-                        onPick: lyricPlayedPicker.open()
-                    }
-                    CenterColorRow {
-                        host: root
-                        settingKey: "lyricUnplayedColor"
-                        icon: "icon-text-size"
-                        title: qsTr("未播字色")
-                        subtitle: qsTr("未播放歌词的颜色")
-                        swatch: root.lyricUnplayedSwatch
-                        onReset: root.patchHost("lyrics", { unplayedUseCoverColor: false, unplayedTextColor: Qt.rgba(1, 1, 1, 0.2).toString() })
-                        onPick: lyricUnplayedPicker.open()
-                    }
-                }
-                Label {
-                    text: qsTr("歌词排版")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "lyricPreset"
-                        icon: "icon-text-size"
-                        title: qsTr("排版预设")
-                        subtitle: qsTr("一键调整字号、行距、字重与字距，下面仍可继续微调")
-                        options: [
-                            { value: "standard", label: qsTr("标准") },
-                            { value: "soft", label: qsTr("柔和") },
-                            { value: "compact", label: qsTr("紧凑") }
-                        ]
-                        value: root.lyricPreset
-                        emptyLabel: qsTr("自定义")
-                        onPick: function (next) { root.applyLyricPreset(next) }
-                    }
-                }
-                CenterCard {
-                    host: root
-                    HmSlider {
-                        objectName: "setting-lyricScale"
-                        highlighted: root.highlightKey === "lyricScale"
-                        icon: "icon-text-size"
-                        title: qsTr("歌词字号")
-                        value: root.sv("lyricScale", 120)
-                        from: 80
-                        to: 150
-                        step: 1
-                        titleColor: root.fg
-                        valueColor: root.sub
-                        dark: root.dark
-                        width: parent.width
-                        onCommit: function (v) { root.patch("skin", { lyricScale: Math.round(v) }) }
-                    }
-                    HmSlider {
-                        objectName: "setting-lyricGap"
-                        highlighted: root.highlightKey === "lyricGap"
-                        icon: "icon-line-gap"
-                        title: qsTr("歌词行距")
-                        value: root.sv("lyricGap", 130)
-                        from: 40
-                        to: 200
-                        step: 1
-                        titleColor: root.fg
-                        valueColor: root.sub
-                        dark: root.dark
-                        width: parent.width
-                        onCommit: function (v) { root.patch("skin", { lyricGap: Math.round(v) }) }
-                    }
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "lyricWeight"
-                        icon: "icon-text-size"
-                        title: qsTr("歌词字重")
-                        options: [
-                            { value: "400", label: qsTr("常规") },
-                            { value: "500", label: qsTr("中等") },
-                            { value: "600", label: qsTr("半粗") },
-                            { value: "700", label: qsTr("粗体") }
-                        ]
-                        value: String(root.sv("lyricWeight", 500))
-                        onPick: function (next) { root.patch("skin", { lyricWeight: Number(next) }) }
-                    }
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "lyricLetterSpacing"
-                        icon: "icon-line-gap"
-                        title: qsTr("歌词字距")
-                        options: [
-                            { value: "-0.5", label: qsTr("紧凑") },
-                            { value: "0", label: qsTr("标准") },
-                            { value: "1", label: qsTr("宽松") },
-                            { value: "2", label: qsTr("更宽") }
-                        ]
-                        value: String(root.sv("lyricLetterSpacing", 0))
-                        onPick: function (next) { root.patch("skin", { lyricLetterSpacing: Number(next) }) }
-                    }
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "uiFontFamily"
-                        icon: "icon-text-size"
-                        title: qsTr("播放页 / 歌词字族")
-                        options: root.uiFontChoices
-                        value: String(root.sv("uiFontFamily", ""))
-                        onPick: function (next) { root.patch("skin", { uiFontFamily: String(next) }) }
-                    }
-                }
-                CenterResetButton {
-                    hostPanel: root.hostPanel
-                    dark: root.dark
-                    subColor: root.sub
-                    accentColor: root.accentRed
-                    motionFast: motion.fast
-                    fontFn: root.hmFont
-                    label: qsTr("恢复本页默认")
-                    onReset: root.resetPlayerPage()
-                }
+                hostRoot: root
+                uiStyle: style
+                uiMotion: motion
             }
 
-            // ── 2 性能 ──
-            Column {
+            AppearancePerformancePage {
                 id: col3
-                visible: root.tab === 2
-                width: contentHost.width
-                y: 0
-                spacing: 12
-                Label {
-                    text: qsTr("性能档位 · 实时渲染与省电策略")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterChoiceRow {
-                        host: root
-                        settingKey: "performanceMode"
-                        icon: "icon-gauge"
-                        title: qsTr("性能档位")
-                        subtitle: qsTr("决定动态封面、歌词动效与时钟刷新频率")
-                        options: [
-                            { value: "auto", label: qsTr("自动") },
-                            { value: "smooth", label: qsTr("流畅") },
-                            { value: "saver", label: qsTr("省电") }
-                        ]
-                        value: String(root.sv("performanceMode", "auto"))
-                        onPick: function (v) { root.patch("skin", { performanceMode: v }) }
-                    }
-                }
-                CenterCard {
-                    host: root
-                    spacing: 7
-                    Label { text: qsTr("档位说明"); color: root.fg; font: root.hmFont(13, Theme.semiboldWeight) }
-                    Label { text: qsTr("自动：窗口失焦或最小化时自动降载，回到前台立即恢复实时动画"); color: root.fg; font: root.hmFont(12, Theme.mediumWeight) }
-                    Label { text: qsTr("流畅优先：关闭封面 3D 倾斜与指针视差，保留动态封面与基本过渡"); color: root.sub; font: root.hmFont(12, Theme.regularWeight) }
-                    Label { text: qsTr("省电：关闭动态封面与重动效，降低时钟刷新频率"); color: root.sub; font: root.hmFont(12, Theme.regularWeight) }
-                    Label { text: qsTr("系统「减少动效」开启时，无论哪一档都会停掉动态帧动画"); color: style.textFaint; font: root.hmFont(11, Theme.regularWeight) }
-                }
-                CenterResetButton {
-                    hostPanel: root.hostPanel
-                    dark: root.dark
-                    subColor: root.sub
-                    accentColor: root.accentRed
-                    motionFast: motion.fast
-                    fontFn: root.hmFont
-                    label: qsTr("恢复本页默认")
-                    onReset: root.resetPerformancePage()
-                }
+                hostRoot: root
+                uiStyle: style
+                uiMotion: motion
             }
 
-            // ── 3 宿主联动（1.2.3 生态融合） ──
-            Column {
+            AppearanceHostPage {
                 id: col5
-                visible: root.tab === 3
-                width: contentHost.width
-                y: 0
-                spacing: 12
-
-                Label {
-                    text: qsTr("宿主偏好与华为联动 · 与宿主设置页实时同步")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.mediumWeight)
-                }
-                Label {
-                    visible: text.length > 0
-                    width: parent.width
-                    text: root.hostMessage.length > 0
-                          ? root.hostMessage
-                          : (root.linkState && root.linkState.message ? String(root.linkState.message) : "")
-                    color: root.accentRed
-                    elide: Text.ElideRight
-                    font: root.hmFont(11, Theme.mediumWeight)
-                }
-
-                // 1.2.4 模块升级 · 宿主联动状态中心：集中显示三项联动当前状态，并提供恢复默认联动。
-                CenterCard {
-                    host: root
-                    settingKey: "linkReset"
-                    Column {
-                        width: parent.width
-                        spacing: 8
-                        Item {
-                            width: parent.width
-                            height: 32
-                            Label {
-                                anchors.left: parent.left
-                                anchors.right: linkResetBtn.left
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: qsTr("联动状态")
-                                color: root.fg
-                                font: root.hmFont(13, Theme.mediumWeight)
-                            }
-                            EchoSoftButton {
-                                id: linkResetBtn
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                size: EchoControlSize.Compact
-                                colors: Theme.floating
-                                text: root.linkBusy ? qsTr("处理中…") : qsTr("恢复默认联动")
-                                enabled: !root.linkBusy
-                                Accessible.name: qsTr("恢复默认联动")
-                                onClicked: root.resetLinkDefaults()
-                            }
-                        }
-                        Label {
-                            width: parent.width
-                            text: root.linkStatusSummary()
-                            color: root.sub
-                            wrapMode: Text.Wrap
-                            font: root.hmFont(11, Theme.regularWeight)
-                        }
-                        Label {
-                            width: parent.width
-                            visible: root.linkState && root.linkState.message !== ""
-                            text: root.linkState && root.linkState.message ? root.linkState.message : ""
-                            color: root.accentRed
-                            wrapMode: Text.Wrap
-                            font: root.hmFont(11, Theme.regularWeight)
-                        }
-                    }
-                }
-
-                Label {
-                    text: qsTr("播放与歌词")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.semiboldWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterSwitch {
-                        host: root
-                        settingKey: "volumeFade"
-                        icon: "icon-volume-red"
-                        title: qsTr("音量渐变")
-                        enabled: root.hostAvailable("playback", "volumeFade")
-                        checked: root.hostVal("playback", "volumeFade", false) === true
-                        onToggle: function (v) { root.patchHost("playback", { volumeFade: v }) }
-                    }
-                    HmSlider {
-                        objectName: "setting-volumeFadeMs"
-                        highlighted: root.highlightKey === "volumeFadeMs"
-                        icon: "icon-wave"
-                        title: qsTr("渐变时长")
-                        enabled: root.hostAvailable("playback", "volumeFadeMs") && root.hostVal("playback", "volumeFade", false) === true
-                        value: Number(root.hostVal("playback", "volumeFadeMs", 150))
-                        from: 0
-                        to: 1000
-                        step: 50
-                        suffix: " ms"
-                        titleColor: root.fg
-                        valueColor: root.sub
-                        dark: root.dark
-                        width: parent.width
-                        onCommit: function (v) { root.patchHost("playback", { volumeFadeMs: Math.round(v) }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "motionEnabled"
-                        icon: "icon-pulse"
-                        title: qsTr("全局动效")
-                        enabled: root.hostAvailable("shell", "motionEnabled")
-                        checked: root.hostVal("shell", "motionEnabled", true) === true
-                        onToggle: function (v) { root.patchHost("shell", { motionEnabled: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "dynamicAlbumCover"
-                        icon: "icon-cover"
-                        title: qsTr("歌词动态封面")
-                        subtitle: qsTr("播放时显示封面动效")
-                        enabled: root.hostAvailable("lyrics", "dynamicAlbumCover")
-                        checked: root.hostVal("lyrics", "dynamicAlbumCover", false) === true
-                        onToggle: function (v) { root.patchHost("lyrics", { dynamicAlbumCover: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "enableScale"
-                        icon: "icon-sparkle"
-                        title: qsTr("歌词缩放动效")
-                        subtitle: qsTr("当前歌词行轻微放大强调")
-                        enabled: root.hostAvailable("lyrics", "enableScale")
-                        checked: root.hostVal("lyrics", "enableScale", false) === true
-                        onToggle: function (v) { root.patchHost("lyrics", { enableScale: v }) }
-                    }
-                }
-                Label {
-                    text: qsTr("窗口与悬浮")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.semiboldWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterSwitch {
-                        host: root
-                        settingKey: "windowFrosted"
-                        icon: "icon-card"
-                        title: qsTr("窗口毛玻璃")
-                        subtitle: qsTr("主窗口背景模糊透出桌面（随主题保存，不再改动宿主全局设置）")
-                        checked: root.tv("windowFrosted", false) === true
-                        onToggle: function (v) { root.patch("theme", { windowFrosted: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "floatingFrosted"
-                        icon: "icon-droplet"
-                        title: qsTr("弹出层毛玻璃")
-                        subtitle: qsTr("弹层与菜单背景模糊（随主题保存，「宿主浮层材质联动」依赖它）")
-                        checked: root.tv("floatingFrosted", false) === true
-                        onToggle: function (v) { root.patch("theme", { floatingFrosted: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "miniAlwaysOnTop"
-                        icon: "icon-pin"
-                        title: qsTr("迷你歌词置顶")
-                        subtitle: qsTr("迷你歌词窗口保持在最前")
-                        enabled: root.hostAvailable("mini", "alwaysOnTop")
-                        checked: root.hostVal("mini", "alwaysOnTop", false) === true
-                        onToggle: function (v) { root.patchHost("mini", { alwaysOnTop: v }) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "desktopAlwaysOnTop"
-                        icon: "icon-locate-red"
-                        title: qsTr("桌面歌词置顶")
-                        subtitle: qsTr("桌面歌词窗口保持在最前")
-                        enabled: root.hostAvailable("desktop", "alwaysOnTop")
-                        checked: root.hostVal("desktop", "alwaysOnTop", false) === true
-                        onToggle: function (v) { root.patchHost("desktop", { alwaysOnTop: v }) }
-                    }
-                }
-                Label {
-                    text: qsTr("华为外观联动")
-                    color: root.sub
-                    font: root.hmFont(12, Theme.semiboldWeight)
-                }
-                CenterCard {
-                    host: root
-                    CenterSwitch {
-                        host: root
-                        settingKey: "coverFallback"
-                        icon: "icon-glow"
-                        title: qsTr("缺封面兜底·华为红")
-                        subtitle: root.linkSubtitle("coverFallback", qsTr("缺封面时显示华为红图标"))
-                        enabled: root.linkUsable("coverFallback") && !root.linkBusy
-                        checked: root.linkPrefs.coverFallback === true
-                        onToggle: function (v) { root.patchLink("coverFallback", v) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "appIcon"
-                        icon: "icon-badge"
-                        title: qsTr("自定义应用图标")
-                        subtitle: root.linkSubtitle("appIcon", qsTr("替换窗口与托盘图标"))
-                        enabled: root.linkUsable("appIcon") && !root.linkBusy
-                        checked: root.linkPrefs.appIcon === true
-                        onToggle: function (v) { root.patchLink("appIcon", v) }
-                    }
-                    CenterSwitch {
-                        host: root
-                        settingKey: "hostGlassLink"
-                        icon: "icon-droplet"
-                        title: qsTr("宿主浮层材质联动")
-                        subtitle: root.linkSubtitle("hostGlassLink", qsTr("微调浮层玻璃参数，需先开启「弹出层毛玻璃」"))
-                        enabled: root.linkUsable("hostGlassLink") && !root.linkBusy
-                        checked: root.linkPrefs.hostGlassLink === true
-                        onToggle: function (v) { root.patchLink("hostGlassLink", v) }
-                    }
-                }
-
-                Item {
-                    width: parent.width
-                    height: 64
-                    Label {
-                        anchors.left: parent.left
-                        anchors.right: hostOpenBtn.left
-                        anchors.rightMargin: 16
-                        anchors.top: parent.top
-                        anchors.topMargin: 9
-                        text: qsTr("更多宿主设置")
-                        color: root.fg
-                        elide: Text.ElideRight
-                        font: root.hmFont(15, Theme.semiboldWeight)
-                    }
-                    Label {
-                        anchors.left: parent.left
-                        anchors.right: hostOpenBtn.left
-                        anchors.rightMargin: 16
-                        anchors.top: parent.top
-                        anchors.topMargin: 34
-                        text: qsTr("音质、歌词外观、透明磨砂、Mini 布局等")
-                        color: root.sub
-                        elide: Text.ElideRight
-                        font: root.hmFont(11, Theme.regularWeight)
-                    }
-                    EchoSoftButton {
-                        id: hostOpenBtn
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        colors: Theme.floating
-                        text: qsTr("打开设置")
-                        Accessible.name: qsTr("打开宿主设置")
-                        onClicked: root.openHostSettings()
-                    }
-                }
-            }
-            }
+                hostRoot: root
+                uiStyle: style
+                uiMotion: motion
+            }            }
         }
     }
 

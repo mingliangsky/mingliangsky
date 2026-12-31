@@ -4,14 +4,15 @@
 
 const THEME_ID = "huawei-music";
 const SKIN_ID = "huawei-music-player";
-const PLUGIN_VERSION = "1.2.4";
+const PLUGIN_VERSION = "1.2.5";
 // 主激活上下文（剪贴板桥等共用），在 activate 时赋值。
 let activeCtx = null;
 
-// 1.2.3 · 生态融合：宿主联动偏好与运行期租约（封面兜底、应用图标、浮层材质）。
+// 1.2.3 · 生态融合：宿主联动偏好与运行期租约（封面兜底、浮层材质）。
+// 1.2.5 大改版：按用户拍板移除「替换宿主窗口与托盘图标」模块与 appIcons 权限。
 const HOST_LINK_DEFAULTS = {
   coverFallback: true,
-  appIcon: false,
+  // 1.2.5：宿主 0.1.18 修复卸载闪退后恢复浮层材质联动，出厂默认仍关闭（见 hostGlassGate）。
   hostGlassLink: false
 };
 let linkPrefs = Object.assign({}, HOST_LINK_DEFAULTS);
@@ -19,8 +20,6 @@ let linkLoaded = false;
 let linkMessage = "";
 let coverFallbackLease = null;
 let coverFallbackPending = false;
-let appIconLease = null;
-let appIconPending = false;
 let hostGlassLease = null;
 let hostGlassPending = false;
 let hostGlassThemeConn = null;
@@ -34,8 +33,8 @@ const themeDefaults = {
   brand: true,
   // 0.1.17 · 宿主主题标准设置项：键名与宿主「外观设置」里的标准控件一致，
   // 值随主题自己的配置保存（按主题独立），不再写宿主全局 appearance 设置。
-  // colorMode: default（主题默认深色）/ inherit（跟随软件设置）/ system / light / dark
-  colorMode: "default",
+  // colorMode: inherit（跟随软件设置，默认，宿主「深浅色模式」可调）/ default（主题默认深色）/ system / light / dark
+  colorMode: "inherit",
   backgroundShade: 0,
   windowFrosted: false,
   floatingFrosted: false,
@@ -43,6 +42,24 @@ const themeDefaults = {
   // 否则用户在宿主外观设置里看到「提高透明度可看到窗口后方的模糊效果」却无从调整。
   transparency: 0
 };
+// 批次 3（B）：宿主 0.1.17 主题设置继承特性。这是 requires.features 声明与 ctx.supports 探测项，不是权限，
+// 不会触发额外授权弹窗。extends 只取 echo（不取 solid，避免向配色注入 seedColor 覆盖华为红）。
+const SETTINGS_INHERITANCE_FEATURE = "appearance.settingsInheritance";
+
+// 传给宿主的主题默认值：4 个普通标准项（遮罩/透明度/窗口与弹出层毛玻璃）从 Echo schema.defaults 继承，
+// 与 themeDefaults 中对应值（0 / 0 / false / false）完全一致；插件自有项与 colorMode 显式给出。
+// 注意 colorMode 不能省：本主题 defaultMode 为 dark，宿主会把 schema 默认推成 "default"（主题默认深色），
+// 必须保留 "inherit" 才能维持「跟随软件设置、不接管宿主深浅色」的既定行为。
+function themeHostDefaults() {
+  const d = Object.assign({}, themeDefaults);
+  delete d.backgroundShade;
+  delete d.windowFrosted;
+  delete d.floatingFrosted;
+  delete d.transparency;
+  return d;
+}
+const COLOR_MODES = ["inherit", "default", "system", "light", "dark"];
+const PERFORMANCE_MODES = ["auto", "smooth", "saver"];
 const skinDefaults = {
   lyricScale: 120,
   // 5.9.5：这两项设置面板里早就在写，但 defaults 里没声明，校验也不认 ——
@@ -59,9 +76,10 @@ const skinDefaults = {
   lyricSecondaryColor: "",
   lyricSecondaryUseCover: false,
   wheel: true,
-  // 1.2.3：专辑墙已整体移除；封面倾斜保留，播放页底色使用专辑哑光变色。
+  // 1.2.3：专辑墙已整体移除；封面倾斜保留。1.2.5 起播放页封面沉浸背景固定开启，不再暴露 matteTint 设置。
   coverTilt: true,
-  matteTint: true,
+  // 实验版与正式版共用的封面副色开关：默认关闭，旧配置缺省时也按关闭处理。
+  coverAccentOn: false,
   // 1.1.0 性能档位：auto=窗口失焦/最小化自动降载，smooth=停掉封面浮动与背景循环，saver=关闭动态封面与重动效并降低时钟采样。
   performanceMode: "auto"
 };
@@ -79,10 +97,9 @@ function validateTheme(value) {
   if (!object(value)) return false;
   // 标准设置项（0.1.17）与华为自有设置项放在同一份 values 里校验：
   // 未知键一律放行，避免宿主新增标准项时整笔配置被拒。
-  const modes = ["inherit", "default", "system", "light", "dark"];
   return (value.redGlow === undefined || range(value.redGlow, 0, 100)) &&
     (value.brand === undefined || bool(value.brand)) &&
-    (value.colorMode === undefined || modes.includes(value.colorMode)) &&
+    (value.colorMode === undefined || COLOR_MODES.includes(value.colorMode)) &&
     (value.backgroundShade === undefined ||
       (range(value.backgroundShade, 0, 85) && Math.round(value.backgroundShade) === value.backgroundShade)) &&
     (value.windowFrosted === undefined || bool(value.windowFrosted)) &&
@@ -93,7 +110,7 @@ function validateTheme(value) {
 function validateSkin(value) {
   if (!object(value)) return { errors: ["设置必须是对象"] };
   const errors = [];
-  for (const key of ["glass", "ambient", "coverBlur", "wheel", "coverTilt", "matteTint"])
+  for (const key of ["glass", "ambient", "coverBlur", "wheel", "coverTilt", "coverAccentOn"])
     if (value[key] !== undefined && !bool(value[key])) errors.push(key + " 必须是布尔值");
   if (value.lyricScale !== undefined && !range(value.lyricScale, 80, 150))
     errors.push("lyricScale 必须在 80..150 之间");
@@ -109,60 +126,58 @@ function validateSkin(value) {
     errors.push("lyricSecondaryColor 必须是颜色字符串");
   if (value.lyricSecondaryUseCover !== undefined && !bool(value.lyricSecondaryUseCover))
     errors.push("lyricSecondaryUseCover 必须是布尔值");
-  if (value.performanceMode !== undefined && !["auto", "smooth", "saver"].includes(value.performanceMode))
+  if (value.performanceMode !== undefined && !PERFORMANCE_MODES.includes(value.performanceMode))
     errors.push("performanceMode 必须是 auto、smooth 或 saver");
   return errors.length ? { errors } : true;
 }
 
 function colors(dark) {
-  // 5.9.1（P2）：主界面配色往华为那套压一档 —— 侧栏比主区略深、卡片比主区略亮、
-  // 边框压到只起分界作用，红只在真正需要被看见的地方出现。
+  // 1.2.5 · 对齐鸿蒙 7 底色层级：浅色页面 #F1F3F5 + 卡片 #FFFFFF；深色页面 #000000 + 卡片 #191A1C，
+  // 强调红改用系统警示红 #E84026，次级文字与描边全部换成中性灰，不再偏暖紫。
   return dark ? {
-    shell: "#121112", sidebar: "#171617", main: "#1e1d1f", card: "#272628",
-    elevated: "#313032", player: "#191819", text: "#f3f1f2",
-    secondaryText: "#a8a3a8", border: "#353335", accent: "#f04438"
+    shell: "#000000", sidebar: "#0d0e0f", main: "#000000", card: "#191a1c",
+    elevated: "#202224", player: "#111213", text: "#e6e6e6",
+    secondaryText: "#999999", border: "#2b2c2e", accent: "#e84026"
   } : {
-    // 1.2.4 修订 · 浅色专用色板：拉开壳层 / 侧栏 / 主区 / 卡片四级明度差，
-    // 加深描边与次级文字，强调色压深一档（白底上对比更足），不再是一整片白。
-    shell: "#efebed", sidebar: "#f3eff1", main: "#faf8f9", card: "#ffffff",
-    elevated: "#e9e4e8", player: "#ffffff", text: "#191518",
-    secondaryText: "#5f585d", border: "#e2dbe0", accent: "#d92b20"
+    shell: "#e6e8eb", sidebar: "#eef0f2", main: "#f1f3f5", card: "#ffffff",
+    elevated: "#e5e7ea", player: "#ffffff", text: "#1a1a1c",
+    secondaryText: "#66696c", border: "#d1d3d6", accent: "#e84026"
   };
 }
 // 迷你播放器不替换组件、不改图标：直接沿用宿主原生迷你窗（全部原生能力与图标），
 // 只通过主题的 mini 调色板把底色、文字层级与强调色换成华为这一套。
 function mini(dark) {
   return dark ? {
-    background: "#1b1a1c", text: "#f5f3f4", secondaryText: "#a29ca1",
-    card: "#27262a", border: "#343236", accent: "#f04438", accentText: "#ffffff"
+    background: "#141517", text: "#e6e6e6", secondaryText: "#999999",
+    card: "#202224", border: "#2e3033", accent: "#e84026", accentText: "#ffffff"
   } : {
-    background: "#ffffff", text: "#1b171a", secondaryText: "#5f585d",
-    card: "#faf8f9", border: "#e2dbe0", accent: "#d92b20", accentText: "#ffffff"
+    background: "#ffffff", text: "#1a1a1c", secondaryText: "#66696c",
+    card: "#f7f8fa", border: "#e0e2e5", accent: "#e84026", accentText: "#ffffff"
   };
 }
 function variant(dark) {
   return {
     palette: colors(dark),
     background: { kind: "gradient", angle: 180, stops: dark ? [
-      { position: 0, color: "#201f21" }, { position: 0.52, color: "#1e1d1f" }, { position: 1, color: "#191819" }
+      { position: 0, color: "#08090a" }, { position: 0.52, color: "#030303" }, { position: 1, color: "#000000" }
     ] : [
-      { position: 0, color: "#f9f6f8" }, { position: 0.52, color: "#f4f0f2" }, { position: 1, color: "#ebe6ea" }
+      { position: 0, color: "#f8f9fa" }, { position: 0.52, color: "#f1f3f5" }, { position: 1, color: "#e9ecef" }
     ] },
     accentGradient: { height: 100, opacity: 0.62, angle: 180, stops: [
-      { position: 0, color: dark ? "#12f04438" : "#16d92b20" },
+      { position: 0, color: dark ? "#12e84026" : "#16e84026" },
       { position: 1, color: "#00000000" }
     ] },
     material: { blurSigma: 38, backdropFillOpacity: dark ? 0.66 : 0.72 },
     surface: { floating: dark ? 0.8 : 0.86, dialog: 0.95 },
     // 浮层调色板：宿主原生迷你窗展开歌词时，歌词区的 MiniLyricBackdrop 用 Theme.floating.elevated
-    // （快照里的 floating.background）做 84–95% 的底色；默认偏亮灰，会跟迷你窗顶部氛围底在 y=64
-    // 处出现明暗断层。这里压到和迷你氛围底同色系（深色 #1e1d1f / 浅色 #fbfafb），让歌词区与顶栏融为一体。
+    // （快照里的 floating.background）做 84–95% 的底色；1.2.5 改为鸿蒙 7 中性深灰 / 浅色纯白，
+    // 与迷你氛围底同色系，避免歌词区与顶栏出现明暗断层。
     floating: dark ? {
-      background: "#1e1d1f", text: "#f5f3f4", secondaryText: "#a29ca1",
-      card: "#232226", border: "#3a373b", accent: "#f04438", accentText: "#ffffff"
+      background: "#191a1c", text: "#e6e6e6", secondaryText: "#999999",
+      card: "#202224", border: "#2e3033", accent: "#e84026", accentText: "#ffffff"
     } : {
-      background: "#f8f5f7", text: "#1b171a", secondaryText: "#5f585d",
-      card: "#ffffff", border: "#e2dbe0", accent: "#d92b20", accentText: "#ffffff"
+      background: "#fbfcfd", text: "#1a1a1c", secondaryText: "#66696c",
+      card: "#ffffff", border: "#d1d3d6", accent: "#e84026", accentText: "#ffffff"
     },
     mini: mini(dark),
     pageTransition: { enabled: true, durationMs: 180, mode: "out-in", easing: [0.22, 1, 0.36, 1], enterOpacity: 0, enterY: 4, leaveOpacity: 0, leaveY: -4 }
@@ -174,6 +189,8 @@ const THEME_DEFINITION = {
   title: "华为音乐",
   description: "华为红、通透玻璃与简洁字体层级。",
   type: "default",
+  // 批次 3（B）：声明继承宿主 Echo 预设默认行为（extendsTheme = "echo"，保持 type "default" 静态分组不变）。
+  extends: "echo",
   defaultMode: "dark",
   preview: "assets/preview.jpg",
   light: variant(false),
@@ -186,9 +203,11 @@ const THEME_DEFINITION = {
   // 宿主「外观设置」弹窗里会按这个顺序渲染标准控件，值存在主题自己的配置里。
   // settingsOrder 必须显式给值：实测省略会被宿主判 Invalid settingsOrder 导致整份定义被拒；
   // hostFirst = 标准项排在插件自定义外观中心之前（宿主界面里原生控件在最上面）。
+  // 批次 3：显式保留这 5 个 settingsSections（不引入 Echo 的 accent/atmosphere/panelOpacity，
+  // 避免宿主氛围层或面板不透明度覆盖华为视觉）；initial/重置值经 themeHostDefaults 从 Echo schema 继承。
   settingsOrder: "hostFirst",
   settingsSections: ["colorMode", "backgroundShade", "transparency", "windowFrost", "floatingFrost"],
-  defaults: themeDefaults,
+  defaults: themeHostDefaults(),
   validate: validateTheme
 };
 
@@ -290,10 +309,14 @@ function configSnapshot() {
   };
 }
 
-function cleanPatchPart(part) {
+function cleanPatchPart(part, scope) {
   const clean = {};
   if (!object(part)) return clean;
+  // 每笔写入只接受当前作用域声明的设置键：旧版 matteTint / glass 等已移除字段
+  // 不会从界面被重新写回，也避免未知键把宿主整笔配置校验打回。
+  const allowed = scope === "theme" ? themeDefaults : skinDefaults;
   for (const key of Object.keys(part)) {
+    if (!Object.prototype.hasOwnProperty.call(allowed, key)) continue;
     const value = part[key];
     if (typeof value === "boolean") clean[key] = value;
     // 1.2.3：不再把所有数值四舍五入并截到 0..200 —— 字重 300..700、字距 -1..3 都要保留小数/负值，
@@ -323,15 +346,15 @@ function normalizePreset(raw, index) {
     redGlow: range(t.redGlow, 0, 100) ? Math.round(t.redGlow) : 45,
     brand: bool(t.brand) ? t.brand : true,
     // 0.1.17 标准项一并进预设：套用预设时深浅色、遮罩、毛玻璃也一起还原。
-    colorMode: ["inherit", "default", "system", "light", "dark"].includes(t.colorMode) ? t.colorMode : "default",
+    colorMode: COLOR_MODES.includes(t.colorMode) ? t.colorMode : "inherit",
     backgroundShade: range(t.backgroundShade, 0, 85) ? Math.round(t.backgroundShade) : 0,
     transparency: range(t.transparency, 0, 100) ? Math.round(t.transparency) : 0,
     windowFrosted: bool(t.windowFrosted) ? t.windowFrosted : false,
     floatingFrosted: bool(t.floatingFrosted) ? t.floatingFrosted : false
   };
   const skin = {
-    matteTint: bool(s.matteTint) ? s.matteTint : true,
     coverTilt: bool(s.coverTilt) ? s.coverTilt : true,
+    coverAccentOn: bool(s.coverAccentOn) ? s.coverAccentOn : false,
     wheel: bool(s.wheel) ? s.wheel : true,
     lyricScale: range(s.lyricScale, 80, 150) ? Math.round(s.lyricScale) : 120,
     lyricGap: range(s.lyricGap, 40, 200) ? Math.round(s.lyricGap) : 130,
@@ -340,7 +363,7 @@ function normalizePreset(raw, index) {
     uiFontFamily: typeof s.uiFontFamily === "string" ? s.uiFontFamily.trim().slice(0, 64) : "",
     lyricSecondaryColor: typeof s.lyricSecondaryColor === "string" ? s.lyricSecondaryColor.trim().slice(0, 64) : "",
     lyricSecondaryUseCover: bool(s.lyricSecondaryUseCover) ? s.lyricSecondaryUseCover : false,
-    performanceMode: ["auto", "smooth", "saver"].includes(s.performanceMode) ? s.performanceMode : "auto"
+    performanceMode: PERFORMANCE_MODES.includes(s.performanceMode) ? s.performanceMode : "auto"
   };
   let id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id.slice(0, 64) : "";
   if (!id) id = "preset-" + Date.now() + "-" + index;
@@ -427,13 +450,33 @@ function linkCoverApi(ctx) {
   return ctx.cover || (ctx.ui && ctx.ui.cover) || null;
 }
 
+// 宿主 0.1.18（commit bd26c52）已修复 EchoPluginAppearance::setOverride 在
+// permissions.revoked 回调里捕获裸 this 的卸载闪退（Issue #98）：revoked 回调
+// 改为按值捕获 installationId，不再访问已销毁的 EchoPluginContext。
+// 因此恢复浮层材质联动，安全闸只保留「宿主是否开放 setOverride 接口」。
+// 出厂仍是关闭：用户在「宿主联动」里手动打开，授权仍并入同一张清单。
+const HOST_GLASS_LINK_SAFE = true;
+const HOST_GLASS_LINK_DISABLED_REASON = "当前宿主版本的浮层材质接口存在卸载闪退缺陷，已暂停浮层材质联动（等待宿主修复）。";
+
+function hostGlassApiReady(ctx) {
+  return !!(ctx && ctx.appearance && hasMethod(ctx.appearance, "setOverride"));
+}
+
+// 浮层材质安全闸：接口在不在 + 安全门（0.1.18 起已放行；保留门位以便再遇宿主缺陷时一键关闸）。
+function hostGlassGate(ctx) {
+  if (!hostGlassApiReady(ctx))
+    return { ok: false, reason: "当前宿主未开放临时浮层材质覆盖。" };
+  if (!HOST_GLASS_LINK_SAFE)
+    return { ok: false, reason: HOST_GLASS_LINK_DISABLED_REASON };
+  return { ok: true, reason: "" };
+}
+
 function linkSupport(ctx) {
   const coverApi = linkCoverApi(ctx);
   const ui = ctx && ctx.ui ? ctx.ui : null;
   return {
     cover: !!(coverApi && hasMethod(coverApi, "setFallback")),
-    appIcons: !!(ctx && ctx.appIcons && hasMethod(ctx.appIcons, "set")),
-    appearance: !!(ctx && ctx.appearance && hasMethod(ctx.appearance, "setOverride")),
+    appearance: hostGlassGate(ctx).ok,
     navigation: !!(ui && ui.navigation && hasMethod(ui.navigation, "navigate"))
   };
 }
@@ -476,7 +519,7 @@ function syncCoverFallback(ctx) {
     op = api.setFallback("huawei.music-cover", function (context) {
       try {
         // 统一华为红，仅宿主缺封面/加载失败时由宿主调用；正常封面不受影响。
-        return api.createThemedIconCoverUrl("music", "#f04438");
+        return api.createThemedIconCoverUrl("music", "#e84026");
       } catch (error) { return ""; }
     }, 20);
   } catch (error) { op = null; }
@@ -491,47 +534,19 @@ function syncCoverFallback(ctx) {
   });
 }
 
-function syncAppIcons(ctx) {
-  if (!ctx || activeCtx !== ctx) return Promise.resolve();
-  const api = ctx.appIcons;
-  const want = linkPrefs.appIcon === true && permissionGranted(ctx, "appIcons") && hasMethod(api, "set");
-  if (!want) {
-    if (appIconLease && typeof appIconLease.dispose === "function") {
-      try { appIconLease.dispose(); } catch (error) {}
-    }
-    appIconLease = null;
-    return Promise.resolve();
-  }
-  if (appIconLease || appIconPending) return Promise.resolve();
-  appIconPending = true;
-  let op = null;
-  try {
-    op = api.set("huawei.brand-icon", {
-      window: "assets/app-icon.png",
-      tray: "assets/tray-icon.png"
-    }, 30);
-  } catch (error) { op = null; }
-  if (!op) { appIconPending = false; return Promise.resolve(); }
-  return operationResult(op).then(function (lease) {
-    appIconPending = false;
-    if (activeCtx !== ctx || linkPrefs.appIcon !== true || !permissionGranted(ctx, "appIcons")) {
-      if (lease && typeof lease.dispose === "function") { try { lease.dispose(); } catch (error) {} }
-      return;
-    }
-    if (lease) appIconLease = lease;
-  });
-}
-
 function syncHostGlass(ctx) {
   if (!ctx || activeCtx !== ctx) return Promise.resolve();
   const api = ctx.appearance;
-  const want = linkPrefs.hostGlassLink === true && permissionGranted(ctx, "appearance") &&
-    hasMethod(api, "setOverride") && hostGlassThemeActive(ctx);
+  const want = hostGlassGate(ctx).ok && linkPrefs.hostGlassLink === true &&
+    permissionGranted(ctx, "appearance") && hostGlassThemeActive(ctx);
   if (!want) {
     if (hostGlassLease && typeof hostGlassLease.dispose === "function") {
       try { hostGlassLease.dispose(); } catch (error) {}
     }
     hostGlassLease = null;
+    if (!hostGlassGate(ctx).ok && linkPrefs.hostGlassLink === true) {
+      linkMessage = hostGlassGate(ctx).reason;
+    }
     return Promise.resolve();
   }
   // 租约被宿主回收/暂停（如重新加载主题）后 active 会变 false，必须释放旧租约再重建，
@@ -588,7 +603,8 @@ function syncHostGlass(ctx) {
 function syncNativeSurface(ctx) {
   if (!ctx || activeCtx !== ctx) return;
   const ui = ctx.ui;
-  const want = hostGlassThemeActive(ctx) && hasApi(ui) && hasMethod(ui, "registerSurface");
+  // 底栏上方渐隐属于主题级壳层过渡，只认主题字段（不把 extensionSkin 算进来），避免跨主题串色。
+  const want = hostThemeActive(ctx) && hasApi(ui) && hasMethod(ui, "registerSurface");
   if (!want) {
     if (nativeSurfaceLease && typeof nativeSurfaceLease.dispose === "function") {
       try { nativeSurfaceLease.dispose(); } catch (error) {}
@@ -598,7 +614,7 @@ function syncNativeSurface(ctx) {
   }
   if (nativeSurfaceLease) return;
   const target = "lyrics.aboveControls";
-  // 宿主原生歌词页（未选我们的自绘播放页时）底部控制区上方的过渡层：
+  // 宿主底栏 PlayerBar 上方的过渡层（lyrics.aboveControls，随 bar.lyricStyle 显示）：
   // 只加一条与底栏同色系的渐隐，不加红晕、不加玻璃框，避免遮住歌词。
   const lease = safeCall(ui, "registerSurface", [
     "huawei.native-lyrics-fade", target, "qml/NativeLyricsFade.qml"
@@ -611,7 +627,6 @@ function applyLinkEffects(ctx) {
   syncNativeSurface(ctx);
   return Promise.all([
     syncCoverFallback(ctx),
-    syncAppIcons(ctx),
     syncHostGlass(ctx)
   ]);
 }
@@ -623,6 +638,8 @@ function registerHostGlassWatcher(ctx) {
     if (activeCtx !== ctx) return;
     syncHostGlass(ctx);
     syncNativeSurface(ctx);
+    syncShellSurfaceStyles(ctx);
+    syncThemeScopedRules(ctx);
   };
   try {
     app.changed.connect(onChange);
@@ -640,14 +657,14 @@ function linkStatus() {
     prefs: Object.assign({}, linkPrefs),
     active: {
       coverFallback: !!(coverFallbackLease && coverFallbackLease.active !== false),
-      appIcon: !!(appIconLease && appIconLease.active !== false),
       hostGlass: !!(hostGlassLease && hostGlassLease.active !== false)
     },
     themeActive: hostGlassThemeActive(ctx),
     support: support,
+    // 浮层材质接口是否开放（QML 状态行与开关用）。
+    hostGlassApi: hostGlassApiReady(ctx),
     granted: {
       cover: permissionGranted(ctx, "cover"),
-      appIcons: permissionGranted(ctx, "appIcons"),
       appearance: permissionGranted(ctx, "appearance")
     },
     message: linkMessage
@@ -707,14 +724,10 @@ function registerLinkCommands(ctx) {
         message = "未获得「封面兜底」授权：请在插件管理 → 插件授权中允许。";
       else if (clean.coverFallback === true && !support.cover)
         message = "当前宿主版本还不支持封面兜底接口。";
-      else if (clean.appIcon === true && !permissionGranted(ctx, "appIcons"))
-        message = "未获得「应用图标」授权：请在插件管理 → 插件授权中允许。";
-      else if (clean.appIcon === true && !support.appIcons)
-        message = "当前宿主版本还不支持自定义应用图标。";
       else if (clean.hostGlassLink === true && !permissionGranted(ctx, "appearance"))
         message = "未获得「浮层材质」授权：请在插件管理 → 插件授权中允许。";
-      else if (clean.hostGlassLink === true && !support.appearance)
-        message = "当前宿主版本还不支持临时浮层材质覆盖。";
+      else if (clean.hostGlassLink === true && !hostGlassGate(ctx).ok)
+        message = hostGlassGate(ctx).reason;
       linkMessage = message;
       return applyLinkEffects(ctx).then(function () { return linkStatus(); });
     });
@@ -749,6 +762,7 @@ function registerPages(ctx) {
 // 已授权的项跳过；单独缺失时仍会各自弹出，不影响功能降级。
 // 1.2.3：桌面悬浮歌词条已移除，「独立窗口」不再出现在授权清单中；
 // 液态玻璃背景已从播放页与 manifest 能力中整体移除，不再申请 backdropRead 背景纹理权限。
+// 1.2.5 大改版：移除 appIcons（替换宿主窗口/托盘图标）后剩 4 条弹窗权限，仍同轮并发汇总为一张清单。
 function registerHostPermissions(ctx) {
   const permissions = ctx.permissions;
   if (!hasApi(permissions)) return;
@@ -756,10 +770,8 @@ function registerHostPermissions(ctx) {
   const requests = [
     ["navigation", "从播放页打开歌曲、歌手与专辑详情", null],
     ["hostSettings", "同步宿主歌词位置、隐藏已播放、浮窗材质与音量动效等宿主设置", null],
-    // 1.2.3 · 生态融合：同轮并发汇总，仍只弹一张「插件授权」清单。
     ["cover", "在宿主缺少封面时显示华为红主题音乐占位图标", function () { syncCoverFallback(activeCtx); }],
-    ["appearance", "在华为主题生效时联动宿主浮层材质（可随时关闭恢复）", function () { syncHostGlass(activeCtx); }],
-    ["appIcons", "可选将宿主窗口与托盘图标替换为插件图标（默认关闭，可恢复）", function () { syncAppIcons(activeCtx); }]
+    ["appearance", "在华为主题生效时联动宿主浮层材质（可随时关闭恢复）", function () { syncHostGlass(activeCtx); }]
   ];
   for (const item of requests) {
     const capability = item[0];
@@ -819,6 +831,7 @@ const UI_STYLE_RULES = [
 
 let styleHandles = [];
 let miniAmbientLease = null;
+let miniPanelWatch = null;
 
 // 迷你播放器氛围底：ui.parts 以 background 装饰层挂在 mini.panel 卡片上，
 // 宿主的原生控制条与歌词/队列面板照常画在上面，不改任何宿主组件与图标。
@@ -830,6 +843,109 @@ function applyMiniAmbient(ui) {
     { role: "mini.panel", surface: "mini" },
     { operation: "insert", position: "background", component: "qml/MiniAmbient.qml", priority: 40 }
   ], "迷你播放器氛围底");
+  // 1.2.5 · S2 补齐：0.1.18 ui.parts.changes 观察者（运行时探测 observe，旧宿主无此方法自动跳过）。
+  // 宿主隐藏/重建 mini.panel 后若氛围底租约失效，在通道 added 时自动重新挂回，无需用户重进主题。
+  if (!miniPanelWatch && hasMethod(parts, "observe")) {
+    miniPanelWatch = safeCall(parts, "observe", [
+      "huawei.mini-panel-watch",
+      { role: "mini.panel", surface: "mini" },
+      function (ev) {
+        if (!activeCtx || !hostThemeActive(activeCtx) || !ev || ev.type !== "added") return;
+        if (miniAmbientLease && miniAmbientLease.active === true) return;
+        disposeHandle(miniAmbientLease);
+        miniAmbientLease = null;
+        const cur = hasApi(activeCtx.ui) ? activeCtx.ui : null;
+        if (cur) applyMiniAmbient(cur);
+      }
+    ], "迷你播放器重建监听");
+  }
+}
+
+// 主题级规则门控：圆角 UI_STYLE_RULES 与迷你氛围底只在华为主题（非仅皮肤）生效时下发，切到其它主题立即释放。
+function hostThemeActive(ctx) {
+  try {
+    const snap = ctx && ctx.appearance ? ctx.appearance.snapshot : null;
+    if (!object(snap)) return false;
+    const t = String(snap.selectedTheme || "") + " " + String(snap.extensionTheme || "");
+    return t.indexOf(THEME_ID) >= 0;
+  } catch (error) { return false; }
+}
+
+function clearThemeScopedRules() {
+  for (const handle of styleHandles) disposeHandle(handle);
+  styleHandles = [];
+  disposeHandle(styleBatch);
+  styleBatch = null;
+  disposeHandle(miniPanelWatch);
+  miniPanelWatch = null;
+  disposeHandle(miniAmbientLease);
+  miniAmbientLease = null;
+}
+
+function syncThemeScopedRules(ctx) {
+  const c = ctx || activeCtx;
+  if (!c || activeCtx !== c || !hostThemeActive(c)) {
+    clearThemeScopedRules();
+    return;
+  }
+  const ui = hasApi(c.ui) ? c.ui : null;
+  if (!ui) return;
+  if (styleHandles.length === 0 && styleBatch === null) applyUiStyleRules(ui);
+  if (!miniAmbientLease) applyMiniAmbient(ui);
+}
+
+let shellStyleHandles = [];
+let shellStyleKey = "";
+
+function shellSurfaceRules(dark) {
+  // A1 主壳一体：只在华为主题生效时应用；侧栏与底栏统一暖色衬底，歌曲行只染悬停态。
+  // 不动非悬停/当前播放行背景（Theme.selected 与原生行高亮完整保留），不改标题栏以免接缝。
+  return dark ? [
+    { id: "huawei.shell.sidebar", selector: { role: "shell.sidebar" }, values: { background: "#211d1b" }, priority: 60 },
+    { id: "huawei.shell.playerbar", selector: { role: "shell.playerbar" }, values: { background: "#26211f" }, priority: 60 },
+    { id: "huawei.songrow.hover", selector: { role: "song.row", state: { hovered: true } }, values: { background: "#302623" }, priority: 60 }
+  ] : [
+    { id: "huawei.shell.sidebar", selector: { role: "shell.sidebar" }, values: { background: "#f6f1ef" }, priority: 60 },
+    { id: "huawei.shell.playerbar", selector: { role: "shell.playerbar" }, values: { background: "#fbf6f4" }, priority: 60 },
+    { id: "huawei.songrow.hover", selector: { role: "song.row", state: { hovered: true } }, values: { background: "#f3e8e5" }, priority: 60 }
+  ];
+}
+
+function clearShellSurfaceStyles() {
+  for (const handle of shellStyleHandles) disposeHandle(handle);
+  shellStyleHandles = [];
+  shellStyleKey = "";
+}
+
+function syncShellSurfaceStyles(ctx) {
+  const c = ctx || activeCtx;
+  if (!c || activeCtx !== c || !hostThemeActive(c)) {
+    if (shellStyleHandles.length > 0 || shellStyleKey !== "") clearShellSurfaceStyles();
+    return;
+  }
+  let dark = true;
+  try {
+    const snap = c.appearance && c.appearance.snapshot ? c.appearance.snapshot : null;
+    if (snap && snap.dark === false) dark = false;
+  } catch (error) {}
+  const nextKey = dark ? "dark" : "light";
+  if (shellStyleKey === nextKey && shellStyleHandles.length > 0) return;
+  clearShellSurfaceStyles();
+  const styles = hasApi(c.ui) ? c.ui.styles : null;
+  if (!hasMethod(styles, "registerRule")) return;
+  const rules = shellSurfaceRules(dark);
+  const handles = [];
+  for (const rule of rules) {
+    const handle = safeCall(styles, "registerRule", [rule.id, rule.selector, rule.values, rule.priority], "壳层样式 " + rule.id);
+    if (!handle) {
+      for (const h of handles) disposeHandle(h);
+      shellStyleKey = "";
+      return;
+    }
+    handles.push(handle);
+  }
+  shellStyleHandles = handles;
+  shellStyleKey = nextKey;
 }
 
 function applyUiStyleRules(ui) {
@@ -872,22 +988,118 @@ function applyUiStyleRules(ui) {
 
 // 重装/更新之后宿主会把播放页皮肤回退成自带的封面样式（皮肤实例在文件被替换时销毁，
 // 宿主按「皮肤失败即回封面并重置选择」的规则处理），而整站主题是保留的。
-// 这里只在「主题还是华为、皮肤停在宿主默认」这一种组合下把皮肤自己接回来：
-// 用户手动选过其它宿主皮肤（写真、简洁歌词…）时不抢，尊重显式选择。
+// 0.1.17 本轮回访修正：不再每次激活都强接皮肤——用 ctx.io 持久化上次看到的 selectedSkin：
+//   - 上次记录是华为皮肤、本次启动掉回宿主默认皮肤（cover/default/空）且华主题仍在 → 判定为宿主回退，自愈接回；
+//   - 上次记录本身就是默认皮肤或用户其它皮肤 → 视为用户显式选择，本次启动不强改。
 const HOST_DEFAULT_SKINS = ["", "cover", "default"];
+const SKIN_WATCH_KEY = "skin.last-selection";
+let skinWatchLastSkin = null;
+let skinWatchLoaded = false;
+let skinWatchToken = 0;
+let skinWatchConn = null;
+
+function skinWatchThemeActive(snapshot) {
+  if (activeCtx) return hostThemeActive(activeCtx);
+  const t = String(snapshot && snapshot.selectedTheme != null ? snapshot.selectedTheme : "") + " " +
+    String(snapshot && snapshot.extensionTheme != null ? snapshot.extensionTheme : "");
+  return t.indexOf(THEME_ID) >= 0;
+}
+
+function currentSkinName(appearance) {
+  let snapshot = null;
+  try { snapshot = appearance && appearance.snapshot ? appearance.snapshot : null; } catch (error) { snapshot = null; }
+  if (!object(snapshot) || snapshot.selectedSkin == null) return "";
+  return String(snapshot.selectedSkin);
+}
+
+function persistSkinWatch(ctx, skinStr) {
+  skinWatchLastSkin = skinStr;
+  if (!ctx || !object(ctx.io) || !hasMethod(ctx.io, "writeValue")) return;
+  safeCall(ctx.io, "writeValue", [SKIN_WATCH_KEY, { lastSkin: skinStr }], "保存上次播放页皮肤选择");
+}
 
 function ensureSkinSelection(appearance) {
-  if (!hasMethod(appearance, "useSkin")) return;
+  if (!hasMethod(appearance, "useSkin")) return false;
   let snapshot = null;
   try { snapshot = appearance.snapshot || null; } catch (error) { snapshot = null; }
-  if (!object(snapshot) || snapshot.previewing === true) return;
+  if (!object(snapshot) || snapshot.previewing === true) return false;
   const selected = String(snapshot.selectedSkin == null ? "" : snapshot.selectedSkin);
-  const theme = String(snapshot.selectedTheme == null ? "" : snapshot.selectedTheme);
-  if (selected.indexOf(SKIN_ID) >= 0) return;
-  if (theme.indexOf(THEME_ID) < 0) return;
-  if (HOST_DEFAULT_SKINS.indexOf(selected) < 0) return;
+  if (selected.indexOf(SKIN_ID) >= 0) return false;
+  if (!skinWatchThemeActive(snapshot)) return false;
+  if (HOST_DEFAULT_SKINS.indexOf(selected) < 0) return false;
   const applied = safeCall(appearance, "useSkin", [SKIN_ID], "播放页皮肤自愈");
-  if (applied) console.info("[huawei-music] 播放页皮肤曾被宿主回退为默认，已自动恢复为「华为音乐播放页」。");
+  if (applied) console.info("[huawei-music] 检测到播放页皮肤从华为皮肤回退为默认，已自动接回「华为音乐播放页」。");
+  return !!applied;
+}
+
+function deinitSkinWatch() {
+  skinWatchToken += 1;
+  skinWatchLoaded = false;
+  skinWatchLastSkin = null;
+  if (skinWatchConn) {
+    try { skinWatchConn(); } catch (error) {}
+  }
+  skinWatchConn = null;
+}
+
+function initSkinWatch(ctx, appearanceApi) {
+  deinitSkinWatch();
+  const myToken = skinWatchToken;
+  let appearance = appearanceApi;
+  if (!appearance && ctx) appearance = (ctx.appearance || ctx.theme || null);
+  if (!appearance) return;
+  const appObj = appearance;
+
+  // 运行期用户每次切换皮肤都如实记录（自愈写回 SKIN_ID 也照常记录，下一轮读到即「上次在用华为皮肤」）。
+  if (appObj.changed && typeof appObj.changed.connect === "function") {
+    const onWatch = function () {
+      if (activeCtx !== ctx || myToken !== skinWatchToken) return;
+      const cur = currentSkinName(appObj);
+      if (skinWatchLoaded) persistSkinWatch(ctx, cur);
+      else skinWatchLastSkin = cur;
+    };
+    try {
+      appObj.changed.connect(onWatch);
+      skinWatchConn = function () {
+        try { appObj.changed.disconnect(onWatch); } catch (error) {}
+      };
+    } catch (error) { skinWatchConn = null; }
+  }
+
+  const finishInitial = function (stored) {
+    if (activeCtx !== ctx || myToken !== skinWatchToken) return;
+    const prevSkin = stored && typeof stored.lastSkin === "string" ? stored.lastSkin : null;
+    skinWatchLoaded = true;
+    let snapshot = null;
+    try { snapshot = appObj.snapshot || null; } catch (error) { snapshot = null; }
+    const cur = currentSkinName(appObj);
+    const curIsDefault = HOST_DEFAULT_SKINS.indexOf(cur) >= 0;
+    // prevSkin === null 表示从未写过记录（全新安装首次启用）：若华主题下停在默认皮肤，帮助接回一次；
+    // prevSkin 含 SKIN_ID 而当前掉回默认皮肤：典型宿主覆盖安装回退，接回一次。
+    const looksLikeHostRollback = prevSkin === null || prevSkin.indexOf(SKIN_ID) >= 0;
+    const healed = (curIsDefault && looksLikeHostRollback && skinWatchThemeActive(snapshot))
+      ? ensureSkinSelection(appObj) : false;
+    if (!healed) persistSkinWatch(ctx, currentSkinName(appObj));
+    else persistSkinWatch(ctx, SKIN_ID);
+
+    // 皮肤注册异步落盘可能晚于本次检查：仅在本次确实触发了自愈且仍是默认皮肤时补检一次。
+    if (healed && hasMethod(ctx, "setTimer")) {
+      const healTimer = safeCall(ctx, "setTimer", ["huawei.skin-heal", 1200, false, function () {
+        if (activeCtx !== ctx || myToken !== skinWatchToken || !object(appObj.snapshot)) return;
+        if (HOST_DEFAULT_SKINS.indexOf(currentSkinName(appObj)) < 0) return;
+        if (ensureSkinSelection(appObj)) persistSkinWatch(ctx, SKIN_ID);
+      }], "皮肤自愈延迟补检");
+      if (healTimer && typeof healTimer.dispose === "function") bridgeHandles.push(healTimer);
+    }
+  };
+
+  if (object(ctx.io) && hasMethod(ctx.io, "readValue")) {
+    let op = null;
+    try { op = ctx.io.readValue(SKIN_WATCH_KEY); } catch (error) { op = null; }
+    operationResult(op).then(finishInitial, function () { finishInitial(null); });
+  } else {
+    finishInitial(null);
+  }
 }
 
 function disposeHandle(handle) {
@@ -901,12 +1113,37 @@ function disposeHandle(handle) {
 // 剥掉标准项按旧协议再注册一次，保证主题本身不会因为新字段整块消失。
 const STANDARD_THEME_KEYS = ["colorMode", "backgroundShade", "windowFrosted", "floatingFrosted", "transparency"];
 
-function registerThemeSafely(appearance) {
-  const first = safeCall(appearance, "registerTheme", [THEME_DEFINITION], "主题注册");
+function supportsSettingsInheritance(ctx) {
+  if (!ctx || typeof ctx.supports !== "function") return false;
+  try { return ctx.supports(SETTINGS_INHERITANCE_FEATURE) === true; } catch (error) { return false; }
+}
+
+function buildThemeDefinition(ctx) {
+  const def = Object.assign({}, THEME_DEFINITION, { defaults: themeHostDefaults() });
+  // 双保险：清单 requires.features 已声明，运行期再按 ctx.supports 探测一次；不支持则不传 extends。
+  if (!supportsSettingsInheritance(ctx)) delete def.extends;
+  return def;
+}
+
+function registerThemeSafely(appearance, ctx) {
+  const def = buildThemeDefinition(ctx);
+  const first = safeCall(appearance, "registerTheme", [def], "主题注册");
   if (first) return first;
-  if (!hasMethod(appearance, "registerTheme") || !THEME_DEFINITION.settingsSections) return null;
-  const legacy = Object.assign({}, THEME_DEFINITION);
+  if (!hasMethod(appearance, "registerTheme")) return null;
+  // 二级回退：宿主不认 extends 但认 settingsSections 时，只剥掉继承声明保住原生标准控件。
+  if (def.extends) {
+    const noInherit = Object.assign({}, def);
+    delete noInherit.extends;
+    const mid = safeCall(appearance, "registerTheme", [noInherit], "主题注册（去继承回退）");
+    if (mid) {
+      console.info("[huawei-music] 宿主未接受 extends 设置继承，已退回仅标准设置项注册主题。");
+      return mid;
+    }
+  }
+  if (!THEME_DEFINITION.settingsSections) return null;
+  const legacy = Object.assign({}, def);
   delete legacy.settingsSections;
+  delete legacy.extends;
   const defaults = Object.assign({}, themeDefaults);
   for (const key of STANDARD_THEME_KEYS) delete defaults[key];
   legacy.defaults = defaults;
@@ -930,27 +1167,20 @@ function activate(ctx) {
   loadLinkPrefs(ctx);
 
   // TODO(plugin-api): 当宿主后续开放主题注册句柄时，此分支会自动恢复；当前缺失仅跳过主题，不阻断插件激活。
-  // 0.1.17：先按带标准设置项的定义注册，失败再退回旧协议（见 registerThemeSafely）。
-  themeLease = registerThemeSafely(appearance);
+  // 批次 3：支持则带 extends "echo" 继承 + 标准设置项注册，逐级回退见 registerThemeSafely。
+  themeLease = registerThemeSafely(appearance, ctx);
 
-  // 主题注册成功之后再做样式规则，避免样式规则异常反过来影响主题进入主题中心。
-  applyUiStyleRules(ui);
-  applyMiniAmbient(ui);
+  // 主题注册成功之后再按当前主题门控下发样式规则与迷你氛围底，避免规则异常影响主题注册与串染其它主题。
+  syncThemeScopedRules(ctx);
   syncNativeSurface(ctx);
+  syncShellSurfaceStyles(ctx);
 
   // TODO(plugin-api): 当宿主后续开放播放页皮肤注册句柄时，此分支会自动恢复；当前缺失仅跳过皮肤，不回滚主题。
   skinLease = safeCall(lyricsPage, "registerSkin", [SKIN_DEFINITION], "播放页皮肤注册");
 
-  // 皮肤注册完成后再自愈，否则 useSkin 找不到目标。
-  // 刚切换安装来源那一次，皮肤注册可能还没提交完，1.2s 后再补看一次，避免偶发不生效。
+  // 皮肤注册成功后再按持久化记录判断是否属于宿主回退；定时器与监听全部随 deactivate 撤掉。
   if (skinLease) {
-    ensureSkinSelection(appearanceApi);
-    // 一次性的补检定时器也收进句柄表：插件若在这 1.2s 内被停用/卸载，随 deactivate 一起撤掉，
-    // 不会在停用之后还去调用宿主的 useSkin。
-    const healTimer = safeCall(ctx, "setTimer", ["huawei.skin-heal", 1200, false, function () {
-      ensureSkinSelection(appearanceApi);
-    }], "皮肤自愈补检");
-    if (healTimer && typeof healTimer.dispose === "function") bridgeHandles.push(healTimer);
+    initSkinWatch(ctx, appearanceApi);
   }
 
   // 1.2.3：外观中心的读写桥。
@@ -962,7 +1192,7 @@ function activate(ctx) {
     if (cfgReadCmd && typeof cfgReadCmd.dispose === "function") bridgeHandles.push(cfgReadCmd);
     const cfgPatchCmd = safeCall(ctx, "registerCommand", ["huawei.config-patch", function (args) {
       const scope = object(args) && args.scope === "theme" ? "theme" : "skin";
-      const part = cleanPatchPart(object(args) ? args.part : null);
+      const part = cleanPatchPart(object(args) ? args.part : null, scope);
       const lease = scope === "theme" ? themeLease : skinLease;
       const conf = lease && lease.configuration ? lease.configuration : null;
       if (!conf || typeof conf.patch !== "function" || Object.keys(part).length === 0)
@@ -985,14 +1215,13 @@ function activate(ctx) {
 }
 
 function deactivate() {
+  deinitSkinWatch();
   if (hostGlassThemeConn) hostGlassThemeConn();
   hostGlassThemeConn = null;
   disposeHandle(coverFallbackLease);
   coverFallbackLease = null;
   coverFallbackPending = false;
-  disposeHandle(appIconLease);
-  appIconLease = null;
-  appIconPending = false;
+  clearShellSurfaceStyles();
   disposeHandle(hostGlassLease);
   hostGlassLease = null;
   hostGlassPending = false;
@@ -1003,14 +1232,9 @@ function deactivate() {
   activeCtx = null;
   disposeHandle(themeLease);
   disposeHandle(skinLease);
-  for (const handle of styleHandles) disposeHandle(handle);
-  styleHandles = [];
-  disposeHandle(styleBatch);
-  styleBatch = null;
+  clearThemeScopedRules();
   disposeHandle(nativeSurfaceLease);
   nativeSurfaceLease = null;
-  disposeHandle(miniAmbientLease);
-  miniAmbientLease = null;
   for (const handle of bridgeHandles) disposeHandle(handle);
   bridgeHandles = [];
   themeLease = null;

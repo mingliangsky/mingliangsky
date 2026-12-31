@@ -179,7 +179,7 @@ Item {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             text: ccr.currentLabel
-            color: menu.opened ? host.accentRed : host.fg
+            color: menu.opened ? host.accentText : host.fg
             elide: Text.ElideRight
             font: host.hmFont(13, Theme.mediumWeight)
         }
@@ -267,7 +267,7 @@ Item {
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
                         text: String(optRow.modelData.label || "")
-                        color: optRow.selected ? host.accentRed : host.fg
+                        color: optRow.selected ? host.accentText : host.fg
                         elide: Text.ElideRight
                         font: host.hmFont(13, Theme.semiboldWeight)
                     }

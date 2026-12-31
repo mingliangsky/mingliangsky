@@ -12,7 +12,7 @@ Item {
     // 保留 icon 属性兼容既有调用，宿主原生风格不渲染行首图标。
     property string icon: ""
     property string title: ""
-    property color titleColor: "#f5f3f4"
+    property color titleColor: "#e6e6e6"
     property color valueColor: "#a29ca1"
     property bool dark: true
     property real value: 0

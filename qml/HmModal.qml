@@ -5,7 +5,7 @@ import EchoMusic.Theme
 
 // 1.2.3 · 全插件统一居中弹层骨架：
 // 遮罩（#99000000）→ 顶部华为红氛围 → 圆角 24 玻璃弹窗 → 标题/副标题/统一关闭键 → 内容槽。
-// 足迹当日/档案/目标弹层使用它；后续新弹层直接套用，不再各自画一套遮罩和关闭键。
+// 插件内需要统一居中弹层时直接套用这套骨架，不再各自画一套遮罩和关闭键。
 FocusScope {
     id: root
     // 弹层打开时把焦点收进弹层作用域，保证 Esc 能关闭、Tab 不会跑到背后的页面。
@@ -17,15 +17,15 @@ FocusScope {
     property string subtitle: ""
     property bool dark: true
     property bool closeOnScrim: true
-    // 默认值对齐华为足迹弹层；页面高度不够时自动收紧，永远不会超出所在页面。
+    // 页面高度不够时自动收紧，永远不会超出所在页面。
     property int dialogWidth: 780
     property int dialogHeight: 620
     property int padH: 26
     property int padV: 20
     property int headerHeight: 44
     property int headerGap: 12
-    readonly property color fg: root.dark ? style.textPrimary : "#211d20"
-    readonly property color sub: root.dark ? style.textSecondary : "#a29ca1"
+    readonly property color fg: root.dark ? style.textPrimary : "#1a1a1c"
+    readonly property color sub: root.dark ? style.textSecondary : "#66696c"
     readonly property alias dialog: card
     readonly property alias bodyItem: body
     default property alias contentData: body.data
@@ -75,9 +75,33 @@ FocusScope {
             radius: card.radius
             gradient: Gradient {
                 GradientStop { position: 0; color: style.palAccentWashStrong }
-                GradientStop { position: 0.65; color: "#00f04438" }
-                GradientStop { position: 1; color: "#00f04438" }
+                GradientStop { position: 0.65; color: "#00e84026" }
+                GradientStop { position: 1; color: "#00e84026" }
             }
+        }
+        // 1.2.5 · 沉浸光感近似：顶部轻高光 + 顶缘细亮边，玻璃感只在弹窗表面出现，不叠在内容上。
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: Math.min(120, card.height * 0.28)
+            radius: card.radius
+            gradient: Gradient {
+                GradientStop { position: 0; color: Qt.rgba(style.glassRimColor.r, style.glassRimColor.g, style.glassRimColor.b, style.glassTopSheen) }
+                GradientStop { position: 1; color: "#00ffffff" }
+            }
+            Accessible.ignored: true
+        }
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: card.radius * 0.75
+            anchors.rightMargin: card.radius * 0.75
+            height: 1
+            radius: 1
+            color: Qt.rgba(style.glassRimColor.r, style.glassRimColor.g, style.glassRimColor.b, style.glassRimOpacity)
+            Accessible.ignored: true
         }
 
         Item {

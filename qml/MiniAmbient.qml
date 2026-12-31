@@ -14,7 +14,7 @@ import EchoMusic.Theme
 Item {
     id: amb
     // 1.2.3 · 全插件整体化：迷你播放器氛围底与播放页/底栏共用样式与动效 token。
-    HmStyle { id: style }
+    HmStyle { id: style; dark: amb.dark }
     HmMotion { id: motion }
     required property EchoPluginContext plugin
     required property EchoUiPartRef part
@@ -50,13 +50,13 @@ Item {
     onCoverChanged: amb.syncCover(amb.cover)
     Component.onCompleted: amb.syncCover(amb.cover)
 
-    // 三段渐变：深色 #262427 → #1c1b1d → #141314；浅色 白 → #f8f6f8 → #efebee
+    // 1.2.5 · 三段渐变对齐鸿蒙 7：深色 #1F2124 → #191A1C → #121315；浅色 #FFFFFF → #F7F8FA → #EEF0F2
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0; color: amb.dark ? "#262427" : "#ffffff" }
-            GradientStop { position: 0.55; color: amb.dark ? "#1c1b1d" : "#f8f6f8" }
-            GradientStop { position: 1; color: amb.dark ? "#141314" : "#efebee" }
+            GradientStop { position: 0; color: style.miniTop }
+            GradientStop { position: 0.55; color: style.miniMid }
+            GradientStop { position: 1; color: style.miniBottom }
         }
     }
     // 封面氛围罩染：低清图 × 轻模糊（MultiEffect，减少动效时关掉模糊直出）× 低透明度，
@@ -111,9 +111,9 @@ Item {
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0; color: amb.dark ? "#8c1f1e21" : "#66ffffff" }
-            GradientStop { position: 0.55; color: amb.dark ? "#bf1a191b" : "#99faf8fa" }
-            GradientStop { position: 1; color: amb.dark ? "#e0141314" : "#ccf1edf0" }
+            GradientStop { position: 0; color: style.miniScrimStart }
+            GradientStop { position: 0.55; color: style.miniScrimMid }
+            GradientStop { position: 1; color: style.miniScrimEnd }
         }
     }
     // 左上华为红余光：深色 20%，浅色 8% 只留一点暖意
@@ -134,6 +134,6 @@ Item {
         antialiasing: true
         color: "transparent"
         border.width: 1
-        border.color: amb.dark ? style.panelBorderStrong : "#14000000"
+        border.color: style.miniBorder
     }
 }
